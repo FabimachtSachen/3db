@@ -1,5 +1,13 @@
 # Projektbibliothek im Alltag
 
+Ein Projekt öffnet im Reiter **Dateien**. Wähle eine Datei in der Liste, um
+Vorschau, 3MF-Druckinfos, Bambu Studio und die Dateihistorie zu erreichen.
+In den **Dateioptionen** kannst du ein Modell als Kachelvorschau verwenden
+oder einer Variante zuweisen. Status, Tags und offene Pflichtpunkte stehen
+im Projektkopf. Die weiteren Reiter sind **Varianten & Drucke**, **Versionen**
+und **Details**. Unter **Einstellungen → Darstellung** steht das bisherige
+Kachellayout als Alternative zur Verfügung.
+
 - **Dateien suchen.** In der Projektbibliothek sucht das Suchfeld nach
   Projektnamen, Tags und Dateipfaden. Dateitreffer nennen Projekt und Datei.
   Ein Klick führt zur markierten Datei im Projekt. Die Suche liest Dateinamen

@@ -152,3 +152,16 @@
 .file-search-results ul{margin:8px 0;padding-left:22px}
 .file-search-match{outline:2px solid var(--blue);outline-offset:2px;border-radius:6px}
 .file-search-results button{white-space:normal;text-align:left}
+.project-detail-header{margin-bottom:14px}
+.project-detail-header .tags{margin-top:8px;align-items:center}
+.project-file-browser{display:grid;grid-template-columns:minmax(210px,1fr) minmax(0,2fr);gap:14px;margin-top:12px}
+.project-file-list{display:grid;align-content:start;gap:4px;max-height:62vh;overflow:auto;padding:2px}
+.project-file-choice{width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;justify-content:space-between}
+.project-file-choice[aria-pressed=true]{border-color:var(--blue);background:var(--raised)}
+.project-file-content{min-width:0;overflow-wrap:anywhere}
+.project-file-content>h3{margin-top:0}
+.project-file-content details,.project-inline-form{margin-top:12px}
+.project-inline-form>summary,.project-file-content summary{cursor:pointer}
+.selected-print-info{margin-top:12px}
+.compact-dropzone{min-height:0;padding:10px;margin-top:12px}
+@media(max-width:850px){.project-file-browser{grid-template-columns:1fr}.project-file-list{max-height:28vh}}

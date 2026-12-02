@@ -4,7 +4,7 @@ import {parseModel} from './modelGeometry';
 import type {Model,PreviewSource} from './modelGeometry';
 import {createModelRenderer} from './modelRenderer';
 
-export default function ModelPreview({projectId,relativePath,onClose}:{projectId:string;relativePath:string;onClose:()=>void}){
+export default function ModelPreview({projectId,relativePath,onClose,hidePath=false}:{projectId:string;relativePath:string;onClose:()=>void;hidePath?:boolean}){
   const canvas=useRef<HTMLCanvasElement>(null);
   const controls=useRef<ReturnType<typeof createModelRenderer>|null>(null);
   const [model,setModel]=useState<Model|null>(null),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);
@@ -26,7 +26,7 @@ export default function ModelPreview({projectId,relativePath,onClose}:{projectId
   },[model,error]);
   const format=(n:number)=>n.toLocaleString('de-DE',{maximumFractionDigits:3});
   return <section className="model-preview" aria-label="3D-Modellvorschau">
-    <div className="panel-heading"><div><h3>3D-Vorschau</h3><p className="model-path">{relativePath}</p></div><button className="btn tiny" onClick={onClose}>Vorschau schließen</button></div>
+    <div className="panel-heading"><div><h3>3D-Vorschau</h3>{!hidePath&&<p className="model-path">{relativePath}</p>}</div><button className="btn tiny" onClick={onClose}>Vorschau schließen</button></div>
     {error?<div role="alert"><p>{error}</p><button className="btn" onClick={()=>setAttempt(v=>v+1)}>Erneut laden</button></div>:<>
       {!model&&<p role="status">Lade Modell …</p>}
       {model&&<>

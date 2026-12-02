@@ -7,6 +7,7 @@ import {FolderOpen, LayoutDashboard, Library, Settings, Plus, Search, File, Exte
 import './style.css';
 import ProjectModelCover from './ProjectModelCover';
 import ProjectPreviewSettings from './ProjectPreviewSettings';
+import SelectedFilePrintInfo from './SelectedFilePrintInfo';
 import ProjectVersionComparison from './ProjectVersionComparison';
 import ProjectPrintHistory from './ProjectPrintHistory';
 import LibraryBackupSettings from './LibraryBackupSettings';
@@ -45,15 +46,17 @@ type VariantOverview={variants:Variant[];links:VariantFileLink[]};
 type ImportMapping={sourceRelativePath:string;category:string;targetName:string|null};
 type Input={name:string;description:string;status:Status;tags:string[]};
 type ProjectDetails={category:string;author:string;license:string;sourceUrl:string};
-type ThreeMfInfo={relativePath:string;fields:Record<string,string>;sources:string[];warnings:string[]};
+
 type CheckItem={id:string;label:string;ruleType:'stl'|'3mf'|'image'|'pdf'|'task';required:boolean;completed:boolean;matchedFiles:string[]};
 type CheckSummary={projectId:string;done:number;total:number;percent:number;complete:boolean};
 type CheckResult={summary:CheckSummary;items:CheckItem[]};
 type Requirement={kind:string;required:boolean};
-type PanelId='changes'|'versions'|'completeness'|'metadata'|'variants'|'threeMf'|'files'|'info';
+type DetailTab='Dateien'|'Varianten & Drucke'|'Versionen'|'Details';
+const detailTabs: DetailTab[] = ['Dateien','Varianten & Drucke','Versionen','Details'];
+type PanelId='changes'|'versions'|'completeness'|'metadata'|'variants'|'files'|'info';
 type PanelConfig={id:PanelId;visible:boolean;column:1|2};
-const panelNames:Record<PanelId,string>={changes:'Dateiänderungen',versions:'Versionsverwaltung',completeness:'Vollständigkeit',metadata:'Projektmetadaten',variants:'Projektvarianten',threeMf:'3MF-Druckinformationen',files:'Projektdateien',info:'Projektinformationen'};
-const defaultPanels:PanelConfig[]=(Object.keys(panelNames) as PanelId[]).map(id=>({id,visible:true,column:(['metadata','variants','threeMf','info'].includes(id)?2:1) as 1|2}));
+const panelNames:Record<PanelId,string>={changes:'Dateiänderungen',versions:'Versionsverwaltung',completeness:'Vollständigkeit',metadata:'Projektmetadaten',variants:'Projektvarianten',files:'Projektdateien',info:'Projektinformationen'};
+const defaultPanels:PanelConfig[]=(Object.keys(panelNames) as PanelId[]).map(id=>({id,visible:true,column:(['metadata','variants','info'].includes(id)?2:1) as 1|2}));
 const blankDetails:ProjectDetails={category:'',author:'',license:'',sourceUrl:''};
 type Page='dashboard'|'projects'|'settings'|'import';
 type VersionBump='major'|'minor';
@@ -75,15 +78,40 @@ function App(){
  const [projects,setProjects]=useState<Project[]>([]),[page,setPage]=useState<Page>('dashboard'),[chosen,setChosen]=useState<string|null>(null);
  const [search,setSearch]=useState(''),[filter,setFilter]=useState<string>('all'),[dashboardFilter,setDashboardFilter]=useState<string>('all'),[includeArchived,setIncludeArchived]=useState(false);
  const [modal,setModal]=useState<'new'|'edit'|null>(null),[form,setForm]=useState<Input>(defaultInput),[formTagsText,setFormTagsText]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [changes,setChanges]=useState<FileChange[]>([]),[scanBusy,setScanBusy]=useState(false),[scanInitial,setScanInitial]=useState(false);
+ const [changes,setChanges]=useState<FileChange[]>([]),[scanBusy,setScanBusy]=useState(false);
  const [versions,setVersions]=useState<VersionInfo[]>([]),[versionKind,setVersionKind]=useState<VersionBump>('minor'),[versionDescription,setVersionDescription]=useState(''),[versionBusy,setVersionBusy]=useState(false),[expandedVersion,setExpandedVersion]=useState<string|null>(null),[snapshotFiles,setSnapshotFiles]=useState<VersionFile[]>([]);
  const [fileHistory,setFileHistory]=useState<Record<string,FileRevision[]>>({}),[dropBusy,setDropBusy]=useState(false),[dragOver,setDragOver]=useState(false);
  const [importSource,setImportSource]=useState(''),[importPreview,setImportPreview]=useState<ImportPreview|null>(null),[importMappings,setImportMappings]=useState<ImportMapping[]>([]);
  const [importData,setImportData]=useState<Input>(defaultInput),[importTagsText,setImportTagsText]=useState(''),[importBusy,setImportBusy]=useState(false);
  const [variantInfo,setVariantInfo]=useState<VariantOverview>({variants:[],links:[]}),[variantName,setVariantName]=useState(''),[variantDesc,setVariantDesc]=useState(''),[variantBusy,setVariantBusy]=useState(false),[editVariant,setEditVariant]=useState<string|null>(null);
- const [modelPreview,setModelPreview]=useState<{projectId:string;relativePath:string}|null>(null);
- useEffect(()=>setModelPreview(null),[chosen]);
- const [files,setFiles]=useState<ProjectFile[]>([]),[libraryPath,setLibraryPath]=useState(''),[showPreviews,setShowPreviews]=useState(()=>localStorage.getItem('pv.preview')!=='false');
+ const [detailTab, setDetailTab] = useState<DetailTab>('Dateien');
+ const [classicDetails, setClassicDetails] = useState(() => localStorage.getItem('3db.details.classic') === 'true');
+ const [selectedFile, setSelectedFile] = useState<string | null>(null);
+ const [previewClosed, setPreviewClosed] = useState(false);
+ const [updatingCover, setUpdatingCover] = useState(false);
+ useEffect(() => {
+   setDetailTab('Dateien');
+   setSelectedFile(null);
+   setPreviewClosed(false);
+ }, [chosen]);
+ useEffect(() => {localStorage.setItem('3db.details.classic', String(classicDetails));}, [classicDetails]);
+ function selectProjectFile(path: string) {
+   setSelectedFile(path);
+   setPreviewClosed(false);
+ }
+ async function useFileAsCover(id: string, relativePath: string) {
+   setUpdatingCover(true);
+   try {
+     await invoke('set_project_preview_selection', {id, relativePath});
+     try {
+       if (await prerenderProject(id)) setNotice('Projektvorschau aktualisiert.');
+     } finally {
+       refreshProjectCover(id);
+     }
+   } catch (error) {
+     setError(String(error));
+   } finally {setUpdatingCover(false);}
+ } const [files,setFiles]=useState<ProjectFile[]>([]),[libraryPath,setLibraryPath]=useState(''),[showPreviews,setShowPreviews]=useState(()=>localStorage.getItem('pv.preview')!=='false');
  const [theme,setTheme]=useState<'system'|'dark'|'light'>(()=>(localStorage.getItem('pv.theme') as 'system'|'dark'|'light')||'system');
  const [systemDark,setSystemDark]=useState(window.matchMedia('(prefers-color-scheme: dark)').matches);
  const dark=theme==='system'?systemDark:theme==='dark';
@@ -146,37 +174,6 @@ function App(){
  const current=projects.find(p=>p.id===chosen)||null;
  const nextLabel=useMemo(()=>nextVersion(versions,versionKind),[versions,versionKind]);
  const [details,setDetails]=useState<ProjectDetails>(blankDetails),[detailsOpen,setDetailsOpen]=useState(false),[detailsBusy,setDetailsBusy]=useState(false);
- const [mfResults,setMfResults]=useState<Record<string,ThreeMfInfo>>({});
- const [mfErrors,setMfErrors]=useState<Record<string,string>>({});
- const [mfLoading,setMfLoading]=useState<Set<string>>(()=>new Set());
- const [mfSelected,setMfSelected]=useState<string|null>(null),[mfOpen,setMfOpen]=useState(false);
- const mfFiles=useMemo(()=>files.filter(f=>f.extension.toLowerCase()==='3mf'),[files]);
- const mfFileKey=mfFiles.map(f=>`${f.relativePath}:${f.sizeBytes}`).join('|');
- const mfInfo=mfSelected?mfResults[mfSelected]:undefined;
- // Automatische Analyse ausschließlich beim Öffnen, nicht bei zugeklapptem Panel.
- // Maximal drei gleichzeitige ZIP-Analysen; Ergebnisse bleiben pro Datei im Speicher.
- useEffect(()=>{
-   if(!chosen||!mfOpen)return;
-   let cancelled=false;
-   setMfResults({});setMfErrors({});setMfLoading(new Set(mfFiles.map(f=>f.relativePath)));
-   setMfSelected(mfFiles[0]?.relativePath??null);
-   const paths=mfFiles.map(f=>f.relativePath);
-   let index=0;
-   const worker=async()=>{
-     while(!cancelled){
-       const n=index++;
-       if(n>=paths.length)return;
-       const path=paths[n];
-       try{
-         const info=await invoke<ThreeMfInfo>('inspect_3mf',{id:chosen,relativePath:path});
-         if(!cancelled)setMfResults(old=>({...old,[path]:info}));
-       }catch(e){if(!cancelled)setMfErrors(old=>({...old,[path]:String(e)}));}
-       finally{if(!cancelled)setMfLoading(old=>{const next=new Set(old);next.delete(path);return next})}
-     }
-   };
-   for(let i=0;i<Math.min(paths.length,3);i++)void worker();
-   return()=>{cancelled=true};
- },[chosen,mfOpen,mfFileKey]);
  const [globalRequirements,setGlobalRequirements]=useState<Requirement[]>([]);
  const [requirementsBusy,setRequirementsBusy]=useState(false);
  const [layoutColumns,setLayoutColumns]=useState<1|2>(()=>localStorage.getItem('3db.layout.columns')==='1'?1:2);
@@ -255,14 +252,16 @@ function App(){
    catch(e){setError(String(e))}finally{setCheckBusy(false)}
  };
  const [categoryFilter,setCategoryFilter]=useState('all'),[categories,setCategories]=useState<Record<string,string>>({});
- const [fileAreaOpen,setFileAreaOpen]=useState(false),[fileHistoriesOpen,setFileHistoriesOpen]=useState<Set<string>>(()=>new Set());
+
  useEffect(()=>{
-   if(!chosen){setDetails(blankDetails);setDetailsOpen(false);setMfOpen(false);setChanges([]);setVersions([]);setVariantInfo({variants:[],links:[]});setExpandedVersion(null);setFileHistory({});return;}
-   setFileAreaOpen(false);setFileHistoriesOpen(new Set());setDetailsOpen(false);setMfOpen(false);setMfSelected(null);setCheckOpen(false);setCheckInfo(null);setCheckTask('');
+   if(!chosen){setDetails(blankDetails);setDetailsOpen(false);setChanges([]);setVersions([]);setVariantInfo({variants:[],links:[]});setExpandedVersion(null);setFileHistory({});return;}
+   setDetails(blankDetails);setFiles([]);setFileHistory({});setChanges([]);setVersions([]);setVariantInfo({variants:[],links:[]});
+   setDetailsOpen(false);setCheckOpen(false);setCheckInfo(null);setCheckTask('');
+   setExpandedVersion(null);setEditVariant(null);setVariantName('');setVariantDesc('');
    let cancelled=false;let running=false;
    const scan=async()=>{if(running)return;running=true;try{
       const [result,list]=await Promise.all([invoke<ScanResult>('scan_project_changes',{id:chosen}),invoke<ProjectFile[]>('list_project_files',{id:chosen})]);
-      if(!cancelled){setChanges(result.changes);setFiles(list);void refreshChecklist(chosen).catch(()=>{});if(result.baselineCreated)setScanInitial(true);void refreshHistory(chosen,list.map(f=>f.relativePath)).catch(e=>{if(!cancelled)setError(String(e))})}
+      if(!cancelled){setChanges(result.changes);setFiles(list);void refreshChecklist(chosen).catch(()=>{});void refreshHistory(chosen,list.map(f=>f.relativePath)).catch(e=>{if(!cancelled)setError(String(e))})}
    }catch(e){if(!cancelled)setError(String(e))}finally{running=false}};
    void scan();void invoke<ProjectDetails>('get_project_details',{id:chosen}).then(v=>{if(!cancelled)setDetails(v)}).catch(e=>{if(!cancelled)setError(String(e))});void invoke<VariantOverview>('list_project_variants',{id:chosen}).then(v=>{if(!cancelled)setVariantInfo(v)}).catch(e=>{if(!cancelled)setError(String(e))});void invoke<VersionInfo[]>('list_project_versions',{id:chosen}).then(v=>{if(!cancelled)setVersions(v)}).catch(e=>{if(!cancelled)setError(String(e))});const timer=window.setInterval(()=>void scan(),15000);
    return()=>{cancelled=true;window.clearInterval(timer)};
@@ -367,7 +366,7 @@ function App(){
    return () => {active = false;};
  }, [page, chosen, projectIndexKey, indexRevision]);
  useEffect(() => {
-   if (chosen && fileMatch?.projectId === chosen) setFileAreaOpen(true);
+   if (chosen && fileMatch?.projectId === chosen) {setDetailTab('Dateien'); selectProjectFile(fileMatch.path);}
  }, [chosen, fileMatch]);
  function selectSavedFilter(value: string) {
    setActiveFilter(value);
@@ -462,7 +461,7 @@ function App(){
  const action=async(name:string,args:Record<string, unknown>,ok?:string)=>{try{setBusy(true);setError('');await invoke(name,args);await load();if(ok)setNotice(ok)}catch(e){setError(String(e))}finally{setBusy(false)}};
  const startEdit=(p:Project)=>{setForm({name:p.name,description:p.description,status:p.status,tags:p.tags});setFormTagsText(p.tags.join(', '));setModal('edit')};
  const submit=async(e:React.FormEvent)=>{e.preventDefault();if(!form.name.trim())return;const input={...form,tags:parseTags(formTagsText)};setBusy(true);setError('');try{
-    if(modal==='new'){const p=await invoke<Project>('create_project',{input});await load();setChosen(p.id);setPage('projects');setNotice('Projekt und Ordner wurden angelegt.');}
+    if(modal==='new'){const p=await invoke<Project>('create_project',{input});await load();setFileMatch(null);setChosen(p.id);setPage('projects');setNotice('Projekt und Ordner wurden angelegt.');}
     else if(current){await invoke('update_project',{id:current.id,input,archived:current.archived});await load();setNotice('Projekt gespeichert.');}
     setModal(null);
    }catch(e){setError(String(e))}finally{setBusy(false)} };
@@ -471,7 +470,7 @@ function App(){
   try{const saved=await invoke<ProjectDetails>('save_project_details',{id:current.id,details});setDetails(saved);setNotice('Projektmetadaten gespeichert.');setCategories(old=>({...old,[current.id]:saved.category}));}
   catch(e){setError(String(e))}finally{setDetailsBusy(false)}
  };
- const card=(p:Project)=><button className={'project-card '+(!showPreviews?'compact':'')} key={p.id} onClick={()=>{setChosen(p.id);setPage('projects');setNotice('')}}>
+ const card=(p:Project)=><button className={'project-card '+(!showPreviews?'compact':'')} key={p.id} onClick={()=>{setFileMatch(null);setChosen(p.id);setPage('projects');setNotice('')}}>
    {showPreviews&&<ProjectModelCover key={p.updatedAt+":"+p.fileCount+":"+(previewRevision[p.id]??0)} projectId={p.id}><span className="cover-symbol">{p.status==='finished'?'◈':p.status==='working'?'⬡':'◇'}</span><span className="cover-type">{p.fileCount} Dateien</span></ProjectModelCover>}
    <div className="card-content"><div className="card-title">{p.name}</div>{!showPreviews&&<p className="description">{p.description||'Keine Beschreibung'}</p>}
    <div className="card-bottom">{checkSummaries[p.id]&&<span className={"tag completeness-tag "+(checkSummaries[p.id].complete?"complete":"incomplete")}>{checkSummaries[p.id].percent}% vollständig</span>}{categories[p.id]&&<span className="tag">{categories[p.id]}</span>}<span className={'status '+p.status}>{statusNames[p.status]}</span><span className="muted">{date(p.updatedAt)}</span></div>
@@ -488,19 +487,28 @@ function App(){
     {error&&<div className="alert error"><span>{error}</span><button onClick={()=>setError('')} aria-label="Fehlermeldung schließen"><X size={16}/></button></div>}
     {notice&&<div className="alert notice"><span>{notice}</span><button onClick={()=>setNotice('')} aria-label="Hinweis schließen"><X size={16}/></button></div>}
     {current? <>
-      <div className="top"><div><button className="back" onClick={()=>setChosen(null)}><ArrowLeft size={16}/> Zurück zu Projekten</button><h1>{current.name}</h1><p>{current.description||'Noch keine Beschreibung vorhanden.'}</p></div><div className="buttons"><button className="btn" onClick={()=>startEdit(current)}>Bearbeiten</button><button className="btn primary" disabled={busy} onClick={()=>void action('open_project_folder',{id:current.id})}><FolderOpen size={16}/> Projektordner öffnen</button></div></div>
+      <div className="top project-detail-header"><div><button className="back" onClick={()=>{setFileMatch(null);setChosen(null)}}><ArrowLeft size={16}/> Zurück zu Projekten</button><h1>{current.name}</h1>{current.description&&<p>{current.description}</p>}
+      <div className="tags"><span className={'status '+current.status}>{statusNames[current.status]}</span>
+      {current.tags.map(tag=><span className="tag" key={tag}>{tag}</span>)}
+      {checkInfo?.items.some(item=>item.required&&!item.completed)&&
+        <button className="btn tiny" onClick={()=>{if(classicDetails) document.getElementById('project-checklist')?.scrollIntoView({block:'nearest'}); else setDetailTab('Details');setCheckOpen(true);}}>
+          {checkInfo.items.filter(item=>item.required&&!item.completed).slice(0,2).map(item=>item.ruleType==='task'?item.label:item.label+' fehlt').join(' · ')}
+          {checkInfo.items.filter(item=>item.required&&!item.completed).length>2?' …':''}
+        </button>}
+      {changes.length>0&&<button className="btn tiny" onClick={()=>{if(classicDetails) document.getElementById('project-file-changes')?.scrollIntoView({block:'nearest'}); else setDetailTab('Versionen');}}>{changes.length} Dateiänderungen</button>}
+      </div></div><div className="buttons"><button className="btn" onClick={()=>startEdit(current)}>Bearbeiten</button><button className="btn primary" disabled={busy} onClick={()=>void action('open_project_folder',{id:current.id})}><FolderOpen size={16}/> Projektordner öffnen</button></div></div>
       {(()=>{
        const blocks:Record<PanelId,React.ReactNode>={
-        changes: (<section className="panel change-panel"><div className="panel-heading"><div><h2>Dateiänderungen {changes.length>0&&<span className="change-counter">{changes.length}</span>}</h2><p>Automatischer Abgleich alle 15 Sekunden mit dem zuletzt bestätigten Dateistand. Unabhängig von freigegebenen Snapshots.</p></div><div className="buttons"><button className="btn" disabled={scanBusy} onClick={()=>void scanNow()}><RotateCw size={15}/> Prüfen</button><button className="btn" disabled={scanBusy||changes.length===0} onClick={()=>void acknowledge()}>Änderungen als geprüft markieren</button></div></div>{changes.length?changes.map(c=><div className="file-row" key={c.relativePath}><div className="file-meta"><File size={16}/><div><strong>{c.relativePath}</strong><small>{c.kind==='added'?'Neu hinzugefügt':c.kind==='modified'?'Inhalt verändert':'Datei fehlt'}</small></div></div><span className={'file-change '+c.kind}>{c.kind==='added'?'Neu':c.kind==='modified'?'Geändert':'Fehlt'}</span></div>):<div className="muted">Keine unbestätigten Dateiänderungen.{scanInitial?' Der erste Scan hat die Vergleichsbasis angelegt.':''}</div>}</section>),
+        changes: (<section id="project-file-changes" className="panel change-panel"><div className="panel-heading"><div><h2>Dateiänderungen {changes.length>0&&<span className="change-counter">{changes.length}</span>}</h2><p>Automatischer Abgleich alle 15 Sekunden mit dem zuletzt bestätigten Dateistand. Unabhängig von freigegebenen Snapshots.</p></div><div className="buttons"><button className="btn" disabled={scanBusy} onClick={()=>void scanNow()}><RotateCw size={15}/> Prüfen</button><button className="btn" disabled={scanBusy||changes.length===0} onClick={()=>void acknowledge()}>Änderungen als geprüft markieren</button></div></div>{changes.length?changes.map(c=><div className="file-row" key={c.relativePath}><div className="file-meta"><File size={16}/><div><strong>{c.relativePath}</strong><small>{c.kind==='added'?'Neu hinzugefügt':c.kind==='modified'?'Inhalt verändert':'Datei fehlt'}</small></div></div><span className={'file-change '+c.kind}>{c.kind==='added'?'Neu':c.kind==='modified'?'Geändert':'Fehlt'}</span></div>):<div className="muted">Keine unbestätigten Dateiänderungen.</div>}</section>),
         versions: (<section className="panel snapshot-panel">
-       <div className="panel-heading"><div><h2><GitBranch size={18}/> Versionsverwaltung</h2><p>Freigegebene Stände enthalten sämtliche Projektdateien inklusive project.json. Änderungen als geprüft markieren ist eine getrennte Funktion.</p></div></div>
-       <div className="version-create"><label>Änderungstyp<select value={versionKind} onChange={e=>setVersionKind(e.target.value as VersionBump)}><option value="minor">Minor (+0.1)</option><option value="major">Major (+1.0)</option></select></label><label>Nächste Versionsnummer<input value={nextLabel} readOnly aria-label="Automatisch berechnete Versionsnummer" title="Wird automatisch aus bisherigen gültigen Versionen ermittelt"/></label><label>Beschreibung (optional)<input value={versionDescription} maxLength={2000} placeholder="Was ist neu?" onChange={e=>setVersionDescription(e.target.value)}/></label><button className="btn primary" disabled={versionBusy} onClick={()=>void releaseVersion()}><Save size={16}/> {versionBusy?'Sichere…':'Version freigeben'}</button></div><p className="muted version-rule">Major erhöht die Hauptversion und setzt Minor auf 0. Minor erhöht nur die Unterversion. Ältere, frei benannte Versionen bleiben bestehen, beeinflussen aber die automatische Nummerierung nicht.</p>
-       <div className="snapshot-tip">Die Sicherung ist unveränderlich und speichert identische Dateiinhalte nur einmal. Alte Versionen werden hier noch nicht wiederhergestellt.</div>
-       <ProjectVersionComparison key={current.id} versions={versions}/><h3>Versionshistorie ({versions.length})</h3>
+       <div className="panel-heading"><div><h2><GitBranch size={18}/> Versionsverwaltung</h2></div></div>
+       <details className="project-inline-form"><summary>Version freigeben</summary><div className="version-create"><label>Änderungstyp<select value={versionKind} onChange={e=>setVersionKind(e.target.value as VersionBump)}><option value="minor">Minor (+0.1)</option><option value="major">Major (+1.0)</option></select></label><label>Nächste Versionsnummer<input value={nextLabel} readOnly aria-label="Automatisch berechnete Versionsnummer" title="Wird automatisch aus bisherigen gültigen Versionen ermittelt"/></label><label>Beschreibung (optional)<input value={versionDescription} maxLength={2000} placeholder="Was ist neu?" onChange={e=>setVersionDescription(e.target.value)}/></label><button className="btn primary" disabled={versionBusy} onClick={()=>void releaseVersion()}><Save size={16}/> {versionBusy?'Sichere…':'Version freigeben'}</button></div>
+
+       </details><ProjectVersionComparison key={current.id} versions={versions}/><h3>Versionshistorie ({versions.length})</h3>
        {versions.length?versions.map(v=><div className="version-entry" key={v.id}><button className="version-entry-head" onClick={()=>void toggleVersion(v.id)}><div><strong>{v.label}</strong><small>{date(v.createdAt)} · {v.fileCount} Dateien · {bytes(v.totalSizeBytes)}</small>{v.description&&<small>{v.description}</small>}</div>{expandedVersion===v.id?<ChevronUp size={17}/>:<ChevronDown size={17}/>}</button>{expandedVersion===v.id&&<div className="version-files">{snapshotFiles.map(f=><div className="version-file" key={f.relativePath}><span>{f.relativePath}</span><small>{bytes(f.sizeBytes)} · SHA-256 {f.sha256.slice(0,12)}…</small></div>)}</div>}</div>):<p className="muted">Noch keine freigegebene Version vorhanden.</p>}
       </section>),
-        completeness: (<section className="panel metadata-panel checklist-panel">
-       <div className="panel-heading"><div><h2>Vollständigkeit {checkInfo&&<span className="change-counter">{checkInfo.summary.percent}%</span>}</h2><p>Automatisch erkannte Dateien und manuelle Aufgaben. Der Projektstatus bleibt davon unabhängig.</p></div><button className="btn" aria-expanded={checkOpen} onClick={()=>{setCheckOpen(v=>!v);if(!checkOpen)void refreshChecklist(current.id).catch(e=>setError(String(e)))}}>{checkOpen?<ChevronUp size={15}/>:<ChevronDown size={15}/>} {checkOpen?'Einklappen':'Aufklappen'}</button></div>
+        completeness: (<section id="project-checklist" className="panel metadata-panel checklist-panel">
+       <div className="panel-heading"><div><h2>Vollständigkeit {checkInfo&&<span className="change-counter">{checkInfo.summary.percent}%</span>}</h2></div><button className="btn" aria-expanded={checkOpen} onClick={()=>{setCheckOpen(v=>!v);if(!checkOpen)void refreshChecklist(current.id).catch(e=>setError(String(e)))}}>{checkOpen?<ChevronUp size={15}/>:<ChevronDown size={15}/>} {checkOpen?'Einklappen':'Aufklappen'}</button></div>
        {checkOpen&&(checkInfo?<>
         <div className="completeness-progress"><div className="completeness-track"><span style={{width:checkInfo.summary.percent+'%'}}/></div><strong>{checkInfo.summary.done} / {checkInfo.summary.total} Pflichtpunkte erfüllt</strong></div>
         <p className="muted">Dateitypen werden automatisch geprüft. Pflichtdateien legst du unter Einstellungen fest. Eigene Aufgaben können hier als Pflicht markiert werden.</p>
@@ -524,55 +532,106 @@ function App(){
          <label>Quelle (URL)<input maxLength={1000} type="url" value={details.sourceUrl} placeholder="https://…" onChange={e=>setDetails(v=>({...v,sourceUrl:e.target.value}))}/></label>
        </div><div className="buttons end"><button className="btn primary" disabled={detailsBusy} onClick={()=>void saveDetails()}><Save size={15}/> {detailsBusy?'Speichert…':'Metadaten speichern'}</button></div><p className="muted">Daten werden in SQLite und project.json abgelegt. Bereits vorhandene Projekte bleiben erhalten.</p></>}
       </section>),
-        variants: (<section className="panel variant-panel"><ProjectPrintHistory key={current.id} id={current.id} variants={variantInfo.variants}/>
-       <div className="panel-heading"><div><h2>Projektvarianten ({variantInfo.variants.length})</h2><p>Einfarbig, mehrfarbig oder andere Ausführungen verwalten. Alle Varianten nutzen dieselben Projektordner und Stammdaten.</p></div></div>
-       <div className="variant-form"><label>Variantenname<input maxLength={80} value={variantName} onChange={e=>setVariantName(e.target.value)} placeholder="z. B. Einfarbig"/></label><label>Beschreibung (optional)<input maxLength={1000} value={variantDesc} onChange={e=>setVariantDesc(e.target.value)} placeholder="z. B. Für PLA"/></label><button className="btn primary" disabled={variantBusy||!variantName.trim()} onClick={()=>void saveVariant()}>{editVariant?'Änderungen speichern':'＋ Variante anlegen'}</button>{editVariant&&<button className="btn" onClick={()=>{setEditVariant(null);setVariantName('');setVariantDesc('')}}>Abbrechen</button>}</div>
-       {variantInfo.variants.length?<div className="variant-grid">{variantInfo.variants.map(v=><div className="variant-card" key={v.id}><div className="variant-card-head"><strong>{v.name}</strong><span className="muted">{variantInfo.links.filter(l=>l.variantId===v.id).length} Dateien</span></div><p>{v.description||'Keine zusätzliche Beschreibung'}</p><div className="buttons"><button className="btn tiny" disabled={variantBusy} onClick={()=>{setEditVariant(v.id);setVariantName(v.name);setVariantDesc(v.description)}}>Bearbeiten</button><button className="btn tiny" disabled={variantBusy} onClick={()=>void removeVariant(current.id,v.id,v.name)}>Löschen</button></div></div>)}</div>:<p className="muted">Noch keine Varianten vorhanden. Erstelle die erste Variante, um Dateien zuzuordnen.</p>}
+        variants: (<section className="panel variant-panel">
+       <div className="panel-heading"><div><h2>Projektvarianten ({variantInfo.variants.length})</h2></div></div>
+       <details className="project-inline-form" key={editVariant ?? "new-variant"} open={!!editVariant}><summary>{editVariant?"Variante bearbeiten":"Neue Variante"}</summary><div className="variant-form"><label>Variantenname<input maxLength={80} value={variantName} onChange={e=>setVariantName(e.target.value)} placeholder="z. B. Einfarbig"/></label><label>Beschreibung (optional)<input maxLength={1000} value={variantDesc} onChange={e=>setVariantDesc(e.target.value)} placeholder="z. B. Für PLA"/></label><button className="btn primary" disabled={variantBusy||!variantName.trim()} onClick={()=>void saveVariant()}>{editVariant?'Änderungen speichern':'＋ Variante anlegen'}</button>{editVariant&&<button className="btn" onClick={()=>{setEditVariant(null);setVariantName('');setVariantDesc('')}}>Abbrechen</button>}</div>
+       </details>{variantInfo.variants.length?<div className="variant-grid">{variantInfo.variants.map(v=><div className="variant-card" key={v.id}><div className="variant-card-head"><strong>{v.name}</strong><span className="muted">{variantInfo.links.filter(l=>l.variantId===v.id).length} Dateien</span></div><p>{v.description||'Keine zusätzliche Beschreibung'}</p><div className="buttons"><button className="btn tiny" disabled={variantBusy} onClick={()=>{setEditVariant(v.id);setVariantName(v.name);setVariantDesc(v.description)}}>Bearbeiten</button><button className="btn tiny" disabled={variantBusy} onClick={()=>void removeVariant(current.id,v.id,v.name)}>Löschen</button></div></div>)}</div>:<p className="muted">Noch keine Varianten vorhanden. Erstelle die erste Variante, um Dateien zuzuordnen.</p>}
        <p className="form-note">Dateizuordnung erfolgt direkt unten in der Dateiliste. Dateien ohne explizite Zuordnung gelten als gemeinsam und bleiben für alle Varianten verfügbar.</p>
-      </section>),
-        threeMf: (<section className="panel metadata-panel">
-        <div className="panel-heading"><div><h2>3MF-Druckinformationen</h2><p>Beim Aufklappen automatisch auslesen. Bei mehreren Dateien zeigt ein Mouse-Hover die jeweiligen Werte.</p></div><button className="btn" aria-expanded={mfOpen} onClick={()=>setMfOpen(v=>!v)}>{mfOpen?<ChevronUp size={15}/>:<ChevronDown size={15}/>} {mfOpen?'Einklappen':'Aufklappen'}</button></div>
-        {mfOpen&&<>
-          {mfFiles.length===0?<p className="muted">Keine 3MF-Dateien vorhanden.</p>:<>
-            {mfFiles.length>1&&<div className="mf-file-choices" aria-label="3MF-Dateien">
-              {mfFiles.map(f=>{
-                const info=mfResults[f.relativePath],failure=mfErrors[f.relativePath];
-                return <div className="mf-file-choice" key={f.relativePath}>
-                  <button type="button" className={'btn mf-file-select '+(mfSelected===f.relativePath?'selected':'')} aria-pressed={mfSelected===f.relativePath} onClick={()=>setMfSelected(f.relativePath)}><File size={14}/> <span>{f.relativePath}</span>{mfLoading.has(f.relativePath)?' · …':failure?' · !':''}</button>
-                  <div className="mf-hover-info" role="tooltip">
-                    <strong>{f.relativePath}</strong>
-                    {info&&Object.keys(info.fields).length>0?Object.entries(info.fields).map(([key,value])=><div className="mf-hover-row" key={key}><span>{key}</span><b>{value}</b></div>):<p>{failure?`Analyse fehlgeschlagen: ${failure}`:mfLoading.has(f.relativePath)?'Druckinformationen werden geladen…':'Keine unterstützten Druckparameter gefunden.'}</p>}
-                    {info?.warnings.map((w,i)=><p key={i}>{w}</p>)}
+      <ProjectPrintHistory key={current.id} id={current.id} variants={variantInfo.variants}/>
+</section>),
+        files: (<section className="panel">
+          <div className="panel-heading"><h2>Projektdateien <span className="muted">({files.length})</span></h2>
+            <button className="btn tiny" disabled={scanBusy} onClick={()=>void scanNow()}><RotateCw size={14}/> Aktualisieren</button>
+          </div>
+          <div className={'dropzone compact-dropzone '+(dragOver?'over':'')} aria-label="Dateien aus dem Explorer hier ablegen">
+            <Upload size={18}/><strong>{dropBusy?'Dateien werden importiert …':'Dateien hier ablegen'}</strong>
+          </div>
+          {files.length ? <div className="project-file-browser">
+            <nav className="project-file-list" aria-label="Dateien im Projekt">
+              {files.map(file => <button key={file.relativePath} className="btn tiny project-file-choice"
+                type="button" aria-pressed={selectedFile===file.relativePath} onClick={()=>selectProjectFile(file.relativePath)}>
+                <span>{file.relativePath}</span><small>{bytes(file.sizeBytes)}</small>
+              </button>)}
+            </nav>
+            <div className="project-file-content">
+              {(() => {
+                const file = files.find(item=>item.relativePath===selectedFile);
+                if (!file) return <p className="muted">Wähle eine Datei aus der Liste.</p>;
+                const path = file.relativePath;
+                const ext = file.extension.toLowerCase();
+                const previewable = ['3mf','stl','obj'].includes(ext);
+                const revisions = fileHistory[path] ?? [];
+                const revision = revisions[0]?.id ?? String(file.sizeBytes);
+                return <section key={path} aria-label="Ausgewählte Datei">
+                  <h3>{path}</h3>
+                  <div className="buttons">
+                    {['3mf','stl','obj','step','stp'].includes(ext)&&
+                      <button className="btn primary" onClick={()=>void openInBambu(current.id,path)}>In Bambu Studio öffnen</button>}
+                    <button className="btn" onClick={()=>void action('open_project_file',{id:current.id,relativePath:path})}><ExternalLink size={14}/> Öffnen</button>
+                    {previewable&&previewClosed&&<button className="btn" onClick={()=>setPreviewClosed(false)}>3D-Vorschau anzeigen</button>}
                   </div>
-                </div>;
-              })}
-            </div>}
-            {mfSelected&&<div className="metadata-results" aria-live="polite">
-              <h3>{mfSelected}</h3>
-              {mfLoading.has(mfSelected)?<p className="muted">Analysiere 3MF…</p>:mfErrors[mfSelected]?<p className="muted">Analyse fehlgeschlagen: {mfErrors[mfSelected]}</p>:mfInfo?<>
-                {Object.entries(mfInfo.fields).map(([key,value])=><div className="info" key={key}><span>{key}</span><strong>{value}</strong></div>)}
-                {mfInfo.sources.length>0&&<p className="muted">Datenquelle: {mfInfo.sources.join(', ')}</p>}
-                {mfInfo.warnings.map((warning,i)=><p className="muted" key={i}>{warning}</p>)}
-              </>:<p className="muted">Keine Druckinformationen verfügbar.</p>}
-            </div>}
-          </>}
-        </>}
-      </section>),
-        files: (<section className="panel"><h2>Projektdateien</h2><ProjectPreviewSettings key={current.id} id={current.id} fileRevision={JSON.stringify(files.map(file=>[file.relativePath,file.sizeBytes]))} busy={renderingPreviews} onUpdate={()=>refreshProjectCover(current.id)}/><p>STL, 3MF, Bilder und CAD-Dateien direkt aus dem Windows-Explorer in 3db ziehen. Bei gleichem Namen wird der ältere Inhalt VOR dem Ersetzen gesichert.</p>
-       <div className={'dropzone '+(dragOver?'over':'')} aria-label="Dateien aus dem Explorer hier ablegen"><Upload size={22}/><strong>{dropBusy?'Dateien werden importiert…':dragOver?'Dateien hier ablegen':'Dateien hierher ziehen'}</strong><small>Dateien werden automatisch in Models, Printfiles, Images, Documents oder Other eingeordnet. Originale bleiben erhalten.</small></div>
-       <div className="buttons space"><button className="btn" onClick={()=>void scanNow()}><RotateCw size={15}/> Aktualisieren</button><button className="btn" aria-expanded={fileAreaOpen} onClick={()=>setFileAreaOpen(v=>!v)}>{fileAreaOpen?<ChevronUp size={15}/>:<ChevronDown size={15}/>} {fileAreaOpen?"Dateiliste einklappen":"Dateiliste aufklappen"}</button>{fileAreaOpen&&files.length>0&&<button className="btn" onClick={()=>setFileHistoriesOpen(s=>s.size===files.length?new Set():new Set(files.map(f=>f.relativePath)))}>{fileHistoriesOpen.size===files.length?"Alle Historien einklappen":"Alle Historien aufklappen"}</button>}</div>
-       {modelPreview?.projectId===current.id&&<Suspense fallback={<p role="status">Lade 3D-Vorschau …</p>}><ModelPreview key={modelPreview.projectId+':'+modelPreview.relativePath} projectId={modelPreview.projectId} relativePath={modelPreview.relativePath} onClose={()=>setModelPreview(null)}/></Suspense>}
-       {fileAreaOpen&&(files.length?files.map(f=><div className={"file-item"+(fileMatch?.projectId===current.id&&fileMatch.path===f.relativePath?" file-search-match":"")} key={f.relativePath}><div className="file-row"><div className="file-meta"><File size={17}/><div><strong>{f.relativePath}</strong><small>{bytes(f.sizeBytes)}</small></div></div>{['stl','3mf','obj'].includes(f.extension.toLowerCase())&&<button className="btn tiny" onClick={()=>setModelPreview({projectId:current.id,relativePath:f.relativePath})}>3D-Vorschau</button>}{['stl','3mf','obj','step','stp'].includes(f.extension.toLowerCase())&&<button className="btn tiny" onClick={()=>void openInBambu(current.id,f.relativePath)}>In Bambu Studio öffnen</button>}<button className="btn tiny" onClick={()=>void action('open_project_file',{id:current.id,relativePath:f.relativePath})}><ExternalLink size={14}/> Öffnen</button></div>{variantInfo.variants.length>0&&<div className="variant-file-assign"><span className="muted">Varianten:</span>{variantInfo.variants.map(v=><label className="variant-check" key={v.id}><input type="checkbox" disabled={variantBusy} checked={variantInfo.links.some(l=>l.relativePath===f.relativePath&&l.variantId===v.id)} onChange={e=>void assignVariant(current.id,f.relativePath,v.id,e.target.checked)}/>{v.name}</label>)}{!variantInfo.links.some(l=>l.relativePath===f.relativePath)&&<span className="muted">Gemeinsam (alle)</span>}</div>}<div className="file-history"><button type="button" className="file-history-toggle" aria-expanded={fileHistoriesOpen.has(f.relativePath)} onClick={()=>setFileHistoriesOpen(old=>{const next=new Set(old);if(next.has(f.relativePath))next.delete(f.relativePath);else next.add(f.relativePath);return next})}><History size={13}/> {fileHistory[f.relativePath]?.length??0} gespeicherte Dateistände {fileHistoriesOpen.has(f.relativePath)?<ChevronUp size={14}/>:<ChevronDown size={14}/>}</button>{fileHistoriesOpen.has(f.relativePath)&&(fileHistory[f.relativePath]||[]).map((r,i)=><div className="file-revision" key={r.id}><span>{date(r.capturedAt)} · {bytes(r.sizeBytes)} · {r.sha256.slice(0,10)}…{i===0?' · zuletzt erkannt':''}</span><button className="btn tiny" onClick={()=>void restoreRevision(current.id,r.id)}><Copy size={13}/> Als Kopie herstellen</button></div>)}</div></div> ):<div className="empty small-empty">Noch keine Dateien vorhanden. Ziehe STL-, 3MF- oder andere Dateien direkt hierher.</div>)}
-       <p className="muted" style={{marginTop:12}}>Externe Änderungen werden beim 15-Sekunden-Abgleich als neue Dateistände gesichert, sofern 3db den früheren Stand bereits erfasst hatte. Kein permanentes Backup jedes Speichervorgangs.</p>
-      </section>),
-        info: (<section className="panel"><h2>Projektinformationen</h2><div className="info"><span>Status</span><span className={'status '+current.status}>{statusNames[current.status]}</span></div><div className="info"><span>Ordner</span><code>{current.slug}</code></div><div className="info"><span>Erstellt</span><strong>{date(current.createdAt)}</strong></div><div className="info"><span>Geändert</span><strong>{date(current.updatedAt)}</strong></div><h3>Tags</h3><div className="tags">{current.tags.length?current.tags.map(t=><span className="tag" key={t}>{t}</span>):<span className="muted">Keine Tags</span>}</div><div className="separator"/><button className="btn" onClick={()=>void action('update_project',{id:current.id,input:{name:current.name,description:current.description,status:current.status,tags:current.tags},archived:!current.archived},current.archived?'Projekt wiederhergestellt.':'Projekt archiviert.')}><Archive size={15}/>{current.archived?'Wiederherstellen':'Projekt archivieren'}</button><p className="muted" style={{marginTop:12}}>Archivieren löscht keine Dateien.</p></section>)
-       };
+                  {previewable&&!previewClosed&&<Suspense fallback={<p role="status">Lade 3D-Vorschau …</p>}>
+                    <ModelPreview key={current.id+':'+path+':'+revision} projectId={current.id} relativePath={path}
+                      onClose={()=>setPreviewClosed(true)} hidePath/>
+                  </Suspense>}
+                  {ext==='3mf'&&<SelectedFilePrintInfo id={current.id} path={path} revision={revision}/>}
+                  {(previewable||variantInfo.variants.length>0)&&<details><summary>Dateioptionen</summary>
+                    {previewable&&<button className="btn tiny" disabled={updatingCover||renderingPreviews||backupBusy}
+                      onClick={()=>void useFileAsCover(current.id,path)}>Als Projektvorschau verwenden</button>}
+                    {!!variantInfo.variants.length&&<div className="variant-file-assign"><span className="muted">Varianten:</span>
+                      {variantInfo.variants.map(variant=><label className="variant-check" key={variant.id}>
+                        <input type="checkbox" disabled={variantBusy}
+                          checked={variantInfo.links.some(link=>link.relativePath===path&&link.variantId===variant.id)}
+                          onChange={event=>void assignVariant(current.id,path,variant.id,event.target.checked)}/>{variant.name}
+                      </label>)}
+                      {!variantInfo.links.some(link=>link.relativePath===path)&&<span className="muted">Gemeinsam (alle)</span>}
+                    </div>}
+                  </details>}
+                  <details><summary>Dateihistorie ({revisions.length})</summary>
+                    {revisions.map(item=><div className="file-revision" key={item.id}>
+                      <span>{date(item.capturedAt)} · {bytes(item.sizeBytes)} · {item.sha256.slice(0,10)}…</span>
+                      <button className="btn tiny" onClick={()=>void restoreRevision(current.id,item.id)}><Copy size={13}/> Als Kopie herstellen</button>
+                    </div>)}
+                  </details>
+                </section>;
+              })()}
+            </div>
+          </div>:<p className="muted">Noch keine Dateien vorhanden.</p>}
+        </section>),        info: (<section className="panel"><h2>Projektinformationen</h2>
+          <div className="info"><span>Ordner</span><code>{current.slug}</code></div>
+          <div className="info"><span>Erstellt</span><strong>{date(current.createdAt)}</strong></div>
+          <div className="info"><span>Geändert</span><strong>{date(current.updatedAt)}</strong></div>
+          <button className="btn" onClick={()=>void action('update_project',{id:current.id,input:{name:current.name,description:current.description,status:current.status,tags:current.tags},archived:!current.archived},current.archived?'Projekt wiederhergestellt.':'Projekt archiviert.')}><Archive size={15}/>{current.archived?'Wiederherstellen':'Projekt archivieren'}</button>
+        </section>)       };
+       if (!classicDetails) return <>
+         <nav className="settings-tabs" aria-label="Projektbereiche">
+           {detailTabs.map(tab=><button className="btn" type="button" key={tab} aria-pressed={detailTab===tab}
+             onClick={()=>setDetailTab(tab)}>{tab}</button>)}
+         </nav>
+         {detailTab==='Dateien'&&blocks.files}
+         {detailTab==='Varianten & Drucke'&&blocks.variants}
+         {detailTab==='Versionen'&&<>{blocks.versions}{changes.length>0&&blocks.changes}</>}
+         {detailTab==='Details'&&<>
+           {blocks.completeness}{blocks.metadata}{blocks.info}
+           <details className="panel">
+             <summary>Projektvorschau einstellen</summary>
+             <ProjectPreviewSettings key={current.id} id={current.id}
+               fileRevision={JSON.stringify(files.map(file=>[file.relativePath,file.sizeBytes]))}
+               busy={renderingPreviews||updatingCover||backupBusy} onUpdate={()=>refreshProjectCover(current.id)}/>
+           </details>
+         </>}
+       </>;
        const visible=panels.filter(p=>p.visible);
-       const stack=(items:PanelConfig[],side:string)=><div className="detail-stack" key={side}>{items.map(p=><React.Fragment key={p.id}>{blocks[p.id]}</React.Fragment>)}</div>;
+       const stack=(items:PanelConfig[],side:string)=><div className="detail-stack"
+         key={side}>{items.map(p=><React.Fragment key={p.id}>{blocks[p.id]}</React.Fragment>)}</div>;
        return <div className={"custom-detail-columns "+(layoutColumns===1?"single":"double")}>
-        {layoutColumns===1?stack(visible,'one'):<>{stack(visible.filter(p=>p.column===1),'left')}{stack(visible.filter(p=>p.column===2),'right')}</>}
-       </div>;
-      })()}
+         {layoutColumns===1?stack(visible,'one'):<>{stack(visible.filter(p=>p.column===1),'left')}{stack(visible.filter(p=>p.column===2),'right')}</>}
+         <details className="panel"><summary>Projektvorschau einstellen</summary>
+           <ProjectPreviewSettings key={current.id} id={current.id}
+             fileRevision={JSON.stringify(files.map(file=>[file.relativePath,file.sizeBytes]))}
+             busy={renderingPreviews||updatingCover||backupBusy} onUpdate={()=>refreshProjectCover(current.id)}/>
+         </details>
+       </div>;      })()}
     </> : page==='dashboard'?<><div className="top"><div><h1>Dashboard</h1><p>Deine 3D-Druckprojekte auf einen Blick.</p></div><button className="btn primary" onClick={()=>{setForm({...defaultInput});setFormTagsText('');setModal('new')}}><Plus size={16}/> Neues Projekt</button></div>
       <div className="stats">{([{key:'all',title:'Alle Projekte',value:counts.all},{key:'working',title:'In Arbeit',value:counts.working},{key:'finished',title:'Fertig',value:counts.finished},{key:'idea',title:'In Planung',value:counts.idea}]).map(s=><button key={s.key} onClick={()=>setDashboardFilter(dashboardFilter===s.key?'all':s.key)} className={'stat '+(dashboardFilter===s.key?'selected':'')}><span>{s.title}</span><strong>{s.value}</strong><small>{dashboardFilter===s.key?'✓ Filter aktiv':'Zum Filtern anklicken'}</small></button>)}</div>
       <section className="panel"><div className="panel-heading"><div><h2>{dashboardFilter==='all'?'Deine Projekte':statusNames[dashboardFilter as Status]}</h2><p>{dashboard.length} Projekte angezeigt</p></div><button className="btn" onClick={()=>{setPage('projects');setDashboardFilter('all')}}>Projektbibliothek →</button></div>{dashboard.length?<div className="project-grid">{dashboard.map(card)}</div>:<div className="empty">Hier sind noch keine Projekte. Erstelle dein erstes Projekt!</div>}</section>
@@ -621,7 +680,8 @@ function App(){
       <nav className="settings-tabs" aria-label="Einstellungsbereiche">
         {settingsTabs.map(tab => <button key={tab} type="button" className="btn" aria-pressed={settingsTab===tab} onClick={()=>setSettingsTab(tab)}>{tab}</button>)}
       </nav>
-{settingsTab==='Darstellung'&&<><section className="panel settings"><h2>Darstellung</h2><label className="setting"><span><strong>Projektvorschaubilder anzeigen</strong><small>Ohne Bilder erscheinen kompaktere Karten.</small></span><input type="checkbox" checked={showPreviews} onChange={e=>setShowPreviews(e.target.checked)}/></label><label className="setting"><span><strong>Farbschema</strong><small>Systemmodus folgt der Windows-Einstellung.</small></span><select value={theme} onChange={e=>setTheme(e.target.value as typeof theme)}><option value="system">System</option><option value="dark">Dunkel</option><option value="light">Hell</option></select></label></section><section className="panel settings layout-settings"><h2>Projektübersicht gestalten</h2><p>Ziehe die Kacheln am Griff an ihre Wunschposition. In der zweispaltigen Ansicht kannst du sie direkt zwischen beiden Spalten verschieben. Keine Leerzeilen zwischen unterschiedlich hohen Kacheln.</p>
+{settingsTab==='Darstellung'&&<><section className="panel settings"><h2>Darstellung</h2><label className="setting"><span><strong>Projektvorschaubilder anzeigen</strong><small>Ohne Bilder erscheinen kompaktere Karten.</small></span><input type="checkbox" checked={showPreviews} onChange={e=>setShowPreviews(e.target.checked)}/></label><label className="setting"><span><strong>Farbschema</strong><small>Systemmodus folgt der Windows-Einstellung.</small></span><select value={theme} onChange={e=>setTheme(e.target.value as typeof theme)}><option value="system">System</option><option value="dark">Dunkel</option><option value="light">Hell</option></select></label></section><section className="panel settings"><label className="setting"><span><strong>Kachellayout für Projektdetails</strong><small>Aktiviere dein bisheriges Layout als Alternative zur Detailansicht mit Reitern.</small></span><input type="checkbox" checked={classicDetails} onChange={event=>setClassicDetails(event.target.checked)}/></label></section>
+      {classicDetails&&<section className="panel settings layout-settings"><h2>Projektübersicht gestalten</h2><p>Ziehe die Kacheln am Griff an ihre Wunschposition. In der zweispaltigen Ansicht kannst du sie direkt zwischen beiden Spalten verschieben. Keine Leerzeilen zwischen unterschiedlich hohen Kacheln.</p>
        <div className="setting"><strong>Ansicht</strong><select aria-label="Spaltenanzahl" value={layoutColumns} onChange={e=>setLayoutColumns(Number(e.target.value) as 1|2)}><option value={1}>Eine Spalte</option><option value={2}>Zwei Spalten</option></select></div>
        <div className={"layout-board "+(layoutColumns===1?"single":"double")}>
         {([1,2] as const).filter(c=>layoutColumns===2||c===1).map(column=><div className={'layout-drop-column '+(dragTarget==='column'+column?'drop-active':'')} key={column} data-layout-column={column}>
@@ -639,7 +699,7 @@ function App(){
         </div>)}
        </div>
        <button className="btn" style={{marginTop:12}} onClick={()=>{setPanels(defaultPanels);setLayoutColumns(2)}}>Standardlayout wiederherstellen</button>
-      </section>
+      </section>}
       </>}
 {settingsTab==='Vorschaubilder'&&<><section className="panel settings"><h2>Vorschaubilder</h2>
       <p>Erzeugt Standbilder für die Projektkacheln und speichert sie als PNG in der Projektbibliothek. Nach Modelländerungen kannst du die Bilder erneut vorrendern.</p>
