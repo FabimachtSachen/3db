@@ -1,7 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import {useEffect, useRef, useState} from 'react';
 import type {PointerEvent, ReactNode} from 'react';
-import type {Model, PreviewSource} from './modelGeometry';
+import {loadProjectModel} from './projectThumbnails';
 import type {createModelRenderer} from './modelRenderer';
 
 export default function ProjectModelCover({projectId, children}: {
@@ -10,6 +10,7 @@ export default function ProjectModelCover({projectId, children}: {
 }) {
   const [hovering, setHovering] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [cacheChecked, setCacheChecked] = useState(false);
   const [initialRenderDone, setInitialRenderDone] = useState(false);
   const [thumbnail, setThumbnail] = useState<string>();
   const [ready, setReady] = useState(false);
@@ -21,7 +22,21 @@ export default function ProjectModelCover({projectId, children}: {
   const cachedModelPath = useRef<string | undefined>(undefined);
   const [unavailable, setUnavailable] = useState(false);
   const pointerInside = useRef(false);
-  const renderModel = visible && (!initialRenderDone || hovering);
+  const renderModel = visible && cacheChecked && (!initialRenderDone || hovering);
+
+  useEffect(() => {
+    if (!visible || cacheChecked) return;
+    let active = true;
+    void invoke<number[] | null>('read_project_thumbnail', {id: projectId}).then(bytes => {
+      if (!bytes || !active) return;
+      let binary = '';
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      setThumbnail('data:image/png;base64,' + btoa(binary));
+      hasThumbnail.current = true;
+      setInitialRenderDone(true);
+    }).catch(() => {}).finally(() => { if (active) setCacheChecked(true); });
+    return () => {active = false;};
+  }, [visible, cacheChecked, projectId]);
 
   useEffect(() => {
     const element = cover.current;
@@ -38,38 +53,19 @@ export default function ProjectModelCover({projectId, children}: {
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        const [{parseModel}, renderer] = await Promise.all([
-          import('./modelGeometry'),
+        const [source, renderer] = await Promise.all([
+          loadProjectModel(projectId, () => cancelled, cachedModelPath.current),
           import('./modelRenderer'),
         ]);
         if (cancelled) return;
-        const candidates = await invoke<string[]>('list_model_preview_candidates', {id: projectId});
-        const preferred = cachedModelPath.current;
-        if (preferred && candidates.includes(preferred)) {
-          candidates.splice(candidates.indexOf(preferred), 1);
-          candidates.unshift(preferred);
-        }
-        let model: Model | undefined;
-        for (const relativePath of candidates) {
-          if (cancelled) return;
-          try {
-            const source = await invoke<PreviewSource>('read_model_preview', {id: projectId, relativePath});
-            if (cancelled) return;
-            model = parseModel(source);
-            cachedModelPath.current = relativePath;
-            break;
-          } catch {
-            // A readable file can still exceed the geometry limit or fail to parse.
-          }
-        }
-        if (cancelled) return;
-        if (!model) {
-          setUnavailable(candidates.length > 0);
+        if (!source) {
+          setUnavailable(true);
           setInitialRenderDone(true);
           return;
         }
+        cachedModelPath.current = source.relativePath;
         setUnavailable(false);
-        viewer.current = renderer.createModelRenderer(element, model, () => {
+        viewer.current = renderer.createModelRenderer(element, source.model, () => {
           setUnavailable(true);
           setReady(false);
           setInitialRenderDone(true);

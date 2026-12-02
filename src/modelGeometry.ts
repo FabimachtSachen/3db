@@ -164,5 +164,31 @@ export function parseThreeMf(documents: PreviewSource['documents'], parseXml:(xm
 export function parseModel(source: PreviewSource):Model {
   if(source.format==='stl')return parseStl(new Uint8Array(source.bytes));
   if(source.format==='3mf')return parseThreeMf(source.documents);
+  if(source.format==='obj')return parseObj(new TextDecoder().decode(new Uint8Array(source.bytes)));
   throw Error('Nicht unterstütztes Modellformat');
+}
+
+export function parseObj(text: string): Model {
+  const vertices: number[][] = [];
+  const points: number[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const [kind, ...fields] = line.split('#', 1)[0].trim().split(/\s+/);
+    if (kind === 'v') {
+      const vertex = fields.slice(0, 3).map(Number);
+      if (vertex.length !== 3 || !vertex.every(Number.isFinite)) throw Error('Ungültiger OBJ-Vertex');
+      vertices.push(vertex);
+    }
+    if (kind !== 'f') continue;
+    if (fields.length < 3 || points.length / 9 + fields.length - 2 > MAX_TRIANGLES) {
+      throw Error('Ungültige oder zu große OBJ-Fläche');
+    }
+    const face = fields.map(field => {
+      const index = Number(field.split('/')[0]);
+      const resolved = index > 0 ? index - 1 : vertices.length + index;
+      if (!Number.isInteger(index) || !index || !vertices[resolved]) throw Error('Ungültiger OBJ-Index');
+      return vertices[resolved];
+    });
+    for (let i = 1; i < face.length - 1; i++) points.push(...face[0], ...face[i], ...face[i + 1]);
+  }
+  return finish(points, 1, ['OBJ enthält keine verbindliche Einheit; Koordinaten werden als Millimeter interpretiert.']);
 }

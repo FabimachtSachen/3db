@@ -28,7 +28,7 @@ pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
         return Err("Modell liegt außerhalb des Projektordners".into());
     }
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !["stl", "3mf"].contains(&extension.as_str()) { return Err("Nur STL und 3MF werden unterstützt".into()); }
+    if !["stl", "3mf", "obj"].contains(&extension.as_str()) { return Err("Nur STL, 3MF und OBJ werden unterstützt".into()); }
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_FILE {
         return Err("Modell überschreitet das Vorschau-Limit von 24 MiB".into());
@@ -36,7 +36,7 @@ pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
     let mut bytes = Vec::new();
     (&mut file).take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_FILE { return Err("Modelldatei ist zu groß".into()); }
-    if extension == "stl" { return Ok(PreviewSource { format: extension, bytes, documents: vec![] }); }
+    if extension != "3mf" { return Ok(PreviewSource { format: extension, bytes, documents: vec![] }); }
     let documents = archive_documents(std::io::Cursor::new(bytes))?;
     Ok(PreviewSource { format: extension, bytes: vec![], documents })
 }

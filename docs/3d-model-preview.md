@@ -1,5 +1,23 @@
 # STL / 3MF model preview
 
+## Project covers and storage
+
+The project card prefers 3MF, then STL, then OBJ. If a candidate cannot be
+displayed, the next file is tried. OBJ previews use mesh geometry and assume
+millimetres. Materials and textures are excluded. Polygon faces are triangulated
+as a fan, so complex concave polygons should be triangulated before export.
+
+Use **Einstellungen → Vorschaubilder → Vorschauen vorrendern** to save PNG
+covers under `.3db/previews` in the active project library. Stored covers are
+shown when the card appears and interactive rotation still loads the model on
+hover. Run the batch again after changing a model to refresh the image. Preview
+images are stored outside the managed project files and their version history.
+
+Use **Einstellungen → Projektablage → Bibliotheksordner wählen** to choose an
+empty directory or an existing library. The choice takes effect after restart.
+Projects are not transferred automatically. The Windows NSIS installer has a
+separate destination directory page for selecting the program drive.
+
 ## Scope and repository analysis
 
 The base for this feature is main commit a1cb3fc1d4ef7979b8edbcec4e6c988799b45c9a.

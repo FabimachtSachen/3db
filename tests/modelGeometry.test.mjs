@@ -1,6 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseStl,parseTransform,transformPoint,multiply,unitScale,resolvePartPath,MAX_TRIANGLES} from '../src/modelGeometry.ts';
+import {parseStl,parseObj,parseTransform,transformPoint,multiply,unitScale,resolvePartPath,MAX_TRIANGLES} from '../src/modelGeometry.ts';
+
+test('OBJ preview reads polygon faces, texture indices and relative vertex indices', () => {
+  const model = parseObj('v 0 0 0\nv 4 0 0\nv 4 3 0\nv 0 3 0\nf -4/1 -3/2 -2/3 -1/4');
+  assert.deepEqual(model.dimensions, [4, 3, 0]);
+  assert.equal(model.positions.length, 18);
+  assert.throws(() => parseObj('v 0 0 0\nf 1 2 3'), /OBJ-Index/);
+});
 
 const ascii=(vertices='vertex -2 0 1\nvertex 8 0 1\nvertex -2 20 31')=>new TextEncoder().encode('solid example\nfacet normal 0 0 1\nouter loop\n'+vertices+'\nendloop\nendfacet\nendsolid example');
 test('ASCII STL dimensions and centering include negative coordinates',()=>{
