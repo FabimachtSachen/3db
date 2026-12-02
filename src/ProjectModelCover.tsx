@@ -9,15 +9,30 @@ export default function ProjectModelCover({projectId, children}: {
   children: ReactNode;
 }) {
   const [hovering, setHovering] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [initialRenderDone, setInitialRenderDone] = useState(false);
   const [thumbnail, setThumbnail] = useState<string>();
   const [ready, setReady] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const cover = useRef<HTMLSpanElement>(null);
   const viewer = useRef<ReturnType<typeof createModelRenderer> | null>(null);
   const horizontalPosition = useRef(0);
   const hasThumbnail = useRef(false);
+  const pointerInside = useRef(false);
+  const renderModel = visible && (!initialRenderDone || hovering);
 
   useEffect(() => {
-    if (!hovering) return;
+    const element = cover.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!renderModel) return;
+    const element = canvas.current;
+    if (!element) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
@@ -27,34 +42,48 @@ export default function ProjectModelCover({projectId, children}: {
         ]);
         if (cancelled) return;
         const source = await invoke<PreviewSource>('read_model_preview', {id: projectId, relativePath: null});
-        const element = canvas.current;
-        if (cancelled || !element) return;
-        viewer.current = renderer.createModelRenderer(element, parseModel(source), () => setReady(false), {
+        if (cancelled) return;
+        viewer.current = renderer.createModelRenderer(element, parseModel(source), () => {
+          setReady(false);
+          setInitialRenderDone(true);
+        }, {
           interactive: false,
           onFirstFrame: () => {
-            if (!hasThumbnail.current) {
-              setThumbnail(element.toDataURL('image/webp', 0.8));
-              hasThumbnail.current = true;
+            try {
+              if (!hasThumbnail.current) {
+                setThumbnail(element.toDataURL('image/webp', 0.8));
+                hasThumbnail.current = true;
+              }
+            } finally {
+              if (pointerInside.current) viewer.current?.setHorizontalOrbit(horizontalPosition.current);
+              setReady(true);
+              setInitialRenderDone(true);
             }
-            viewer.current?.setHorizontalOrbit(horizontalPosition.current);
-            setReady(true);
           },
         });
       } catch {
         // Projects without previewable geometry keep their regular cover.
-        if (!cancelled) setReady(false);
+        if (!cancelled) {
+          setReady(false);
+          setInitialRenderDone(true);
+        }
       }
     }, 100);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      viewer.current?.dispose();
+      if (viewer.current) {
+        viewer.current.dispose();
+        element.getContext('webgl')?.getExtension('WEBGL_lose_context')?.loseContext();
+      }
       viewer.current = null;
+      setReady(false);
     };
-  }, [hovering, projectId]);
+  }, [renderModel, projectId]);
 
   function followPointer(event: PointerEvent<HTMLSpanElement>) {
     if (event.pointerType !== 'mouse') return;
+    pointerInside.current = true;
     const bounds = event.currentTarget.getBoundingClientRect();
     if (!bounds.width) return;
     horizontalPosition.current = 2 * (event.clientX - bounds.left) / bounds.width - 1;
@@ -62,10 +91,10 @@ export default function ProjectModelCover({projectId, children}: {
     setHovering(true);
   }
 
-  return <span className="cover" onPointerEnter={followPointer} onPointerMove={followPointer}
-    onPointerLeave={() => {setHovering(false); setReady(false)}}>
+  return <span ref={cover} className="cover" onPointerEnter={followPointer} onPointerMove={followPointer}
+    onPointerLeave={() => {pointerInside.current = false; setHovering(false)}}>
     {children}
     {thumbnail && <img className="cover-model-image" src={thumbnail} alt="" draggable={false}/>}
-    {hovering && <canvas ref={canvas} className={'cover-model-image' + (ready ? '' : ' cover-model-pending')} aria-hidden="true"/>}
+    {renderModel && <canvas ref={canvas} className={'cover-model-image' + (ready && hovering ? '' : ' cover-model-pending')} aria-hidden="true"/>}
   </span>;
 }
