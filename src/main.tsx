@@ -7,6 +7,7 @@ import {FolderOpen, LayoutDashboard, Library, Settings, Plus, Search, File, Exte
 import './style.css';
 import ProjectModelCover from './ProjectModelCover';
 import ProjectPreviewSettings from './ProjectPreviewSettings';
+import ProjectFileTile from './ProjectFileTile';
 import SelectedFilePrintInfo from './SelectedFilePrintInfo';
 import ProjectVersionComparison from './ProjectVersionComparison';
 import ProjectPrintHistory from './ProjectPrintHistory';
@@ -586,10 +587,13 @@ function App(){
           </div>
           {files.length ? <div className="project-file-browser">
             <nav className="project-file-list" aria-label="Dateien im Projekt">
-              {files.map(file => <button key={file.relativePath} className="btn tiny project-file-choice"
-                type="button" aria-pressed={selectedFile===file.relativePath} onClick={()=>selectProjectFile(file.relativePath)}>
-                <span>{file.relativePath}</span><small>{bytes(file.sizeBytes)}</small>
-              </button>)}
+              {files.map(file => {
+                const revision = fileHistory[file.relativePath]?.[0]?.id ?? String(file.sizeBytes);
+                return <ProjectFileTile key={current.id+':'+file.relativePath+':'+revision}
+                  id={current.id} path={file.relativePath} extension={file.extension} revision={revision}
+                  sizeLabel={bytes(file.sizeBytes)} selected={selectedFile===file.relativePath}
+                  onSelect={()=>selectProjectFile(file.relativePath)}/>;
+              })}
             </nav>
             <div className="project-file-content">
               {(() => {

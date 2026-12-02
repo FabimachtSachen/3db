@@ -1,6 +1,6 @@
 //! Read-only, bounded transport for the model viewer. Never extracts archives to disk.
 use serde::Serialize;
-use std::{fs, io::Read, path::{Component, Path}};
+use std::{fs, io::Read, path::{Component, Path, PathBuf}};
 
 const MAX_FILE: u64 = 24 * 1024 * 1024;
 const MAX_XML: u64 = 32 * 1024 * 1024;
@@ -15,7 +15,7 @@ pub struct PreviewSource {
 #[derive(Serialize)]
 pub struct ModelDocument { path: String, xml: String }
 
-pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
+fn resolve_file(base: &Path, relative: &str) -> Result<PathBuf, String> {
     // Reject Windows prefixes, ADS, empty segments and traversal even on non-Windows hosts.
     if relative.is_empty() || relative.contains(['\\', ':'])
         || relative.split('/').any(|s| s.is_empty() || s == "." || s == "..")
@@ -27,6 +27,11 @@ pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
     if !path.starts_with(&base) || !path.is_file() {
         return Err("Modell liegt außerhalb des Projektordners".into());
     }
+    Ok(path)
+}
+
+pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
+    let path = resolve_file(base, relative)?;
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     if !["stl", "3mf", "obj"].contains(&extension.as_str()) { return Err("Nur STL, 3MF und OBJ werden unterstützt".into()); }
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
@@ -39,6 +44,26 @@ pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
     if extension != "3mf" { return Ok(PreviewSource { format: extension, bytes, documents: vec![] }); }
     let documents = archive_documents(std::io::Cursor::new(bytes))?;
     Ok(PreviewSource { format: extension, bytes: vec![], documents })
+}
+
+#[tauri::command]
+pub async fn read_project_tile_image(id: String, relative_path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        let path = resolve_file(&super::preview_project_dir(&id)?, &relative_path)?;
+        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
+            return Err("Für dieses Bildformat gibt es keine Vorschau.".into());
+        }
+        let file = fs::File::open(path).map_err(|error| error.to_string())?;
+        if file.metadata().map_err(|error| error.to_string())?.len() > LIMIT {
+            return Err("Bild ist zu groß für die Dateikachel.".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > LIMIT { return Err("Bild ist zu groß für die Dateikachel.".into()); }
+        Ok(tauri::ipc::Response::new(bytes))
+    }).await.map_err(|error| error.to_string())?
 }
 
 fn archive_documents(input: std::io::Cursor<Vec<u8>>) -> Result<Vec<ModelDocument>, String> {

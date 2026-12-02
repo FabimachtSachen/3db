@@ -192,9 +192,23 @@ details[open]>.project-section-toggle .project-disclosure-icon{transform:rotate(
 @media(max-width:750px){.project-detail-header{grid-template-columns:1fr}.project-heading-aside>.buttons{justify-content:flex-start}}
 @media(max-width:550px){.project-editor,.project-editor-print{grid-template-columns:1fr}}
 .project-file-browser{display:grid;grid-template-columns:minmax(210px,1fr) minmax(0,2fr);gap:14px;margin-top:12px}
-.project-file-list{display:grid;align-content:start;gap:4px;max-height:62vh;overflow:auto;padding:2px}
-.project-file-choice{width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;justify-content:space-between}
-.project-file-choice[aria-pressed=true]{border-color:var(--blue);background:var(--raised)}
+.project-file-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(126px,100%),1fr));align-content:start;gap:8px;max-height:62vh;overflow:auto;padding:3px}
+.project-file-tile{--file-accent:#94a3b8;min-width:0;display:grid;align-content:start;gap:5px;padding:6px;border:1px solid var(--border);border-radius:9px;color:var(--text);background:var(--bg);text-align:left}
+.project-file-tile[data-format="3mf"]{--file-accent:#34c9a0}
+.project-file-tile[data-format="stl"]{--file-accent:#59a9f4}
+.project-file-tile[data-format="obj"]{--file-accent:#b090ef}
+.project-file-tile[data-format="image"]{--file-accent:#e39a51}
+.project-file-tile[data-format="pdf"]{--file-accent:#ee8189}
+.project-file-tile[data-format="cad"]{--file-accent:#56c2dc}
+.project-file-tile[data-format="gcode"]{--file-accent:#d5b658}
+.project-file-tile:hover,.project-file-tile[aria-pressed=true]{border-color:var(--file-accent);background:var(--raised)}
+.project-file-tile[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--file-accent)}
+.project-file-tile:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.file-tile-cover{position:relative;display:grid;place-items:center;aspect-ratio:8/5;min-width:0;border-radius:6px;overflow:hidden;color:var(--file-accent);background:color-mix(in srgb,var(--file-accent) 15%,var(--surface))}
+.file-tile-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.file-tile-badge{position:absolute;right:4px;bottom:4px;max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 5px;border-radius:4px;color:#0d1624;background:var(--file-accent);font-size:10px;font-weight:750}
+.file-tile-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:650}
+.project-file-tile small{font-size:11px;color:var(--muted)}
 .project-file-content{min-width:0;overflow-wrap:anywhere}
 .project-file-content>h3{margin-top:0}
 .project-file-content details,.project-inline-form{margin-top:12px}

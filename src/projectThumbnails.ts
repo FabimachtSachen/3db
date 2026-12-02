@@ -1,5 +1,5 @@
 import {invoke} from '@tauri-apps/api/core';
-import type {PreviewSource} from './modelGeometry';
+import type {Model, PreviewSource} from './modelGeometry';
 
 export async function loadProjectModel(id: string, cancelled = () => false, preferred?: string) {
   const {parseModel} = await import('./modelGeometry');
@@ -28,11 +28,20 @@ export async function loadProjectModel(id: string, cancelled = () => false, pref
 export async function prerenderProject(id: string) {
   const source = await loadProjectModel(id);
   if (!source) return false;
+  const dataUrl = await renderModelThumbnail(source.model, 320, 200);
+  const image = Array.from(atob(dataUrl.slice('data:image/png;base64,'.length)), char => char.charCodeAt(0));
+  await invoke('save_project_thumbnail', {id, image, selection: source.selection});
+  return true;
+}
+
+export async function renderModelThumbnail(
+  model: Model, width: number, height: number, tint?: readonly [number, number, number],
+) {
   const {createModelRenderer} = await import('./modelRenderer');
   const canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
   Object.assign(canvas.style, {
-    position: 'fixed', left: '-1000px', top: '0', width: '320px', height: '200px',
+    position: 'fixed', left: '-1000px', top: '0', width: width + 'px', height: height + 'px',
   });
   document.body.append(canvas);
   let renderer: ReturnType<typeof createModelRenderer> | undefined;
@@ -40,17 +49,16 @@ export async function prerenderProject(id: string) {
   try {
     const dataUrl = await new Promise<string>((resolve, reject) => {
       timeout = window.setTimeout(() => reject(Error('Zeitlimit beim Rendern erreicht')), 10000);
-      renderer = createModelRenderer(canvas, source.model, reject, {
+      renderer = createModelRenderer(canvas, model, reject, {
         interactive: false,
+        tint,
         onFirstFrame: () => {
           try { resolve(canvas.toDataURL('image/png')); } catch (error) { reject(error); }
         },
       });
     });
     if (!dataUrl.startsWith('data:image/png;base64,')) throw Error('Vorschaubild konnte nicht erzeugt werden');
-    const image = Array.from(atob(dataUrl.slice('data:image/png;base64,'.length)), char => char.charCodeAt(0));
-    await invoke('save_project_thumbnail', {id, image, selection: source.selection});
-    return true;
+    return dataUrl;
   } finally {
     window.clearTimeout(timeout);
     renderer?.dispose();

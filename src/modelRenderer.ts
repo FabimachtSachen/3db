@@ -2,7 +2,8 @@ import type {Model} from './modelGeometry';
 
 // Small, demand-rendered WebGL viewer: no library files, thumbnails or preferences are written.
 export function createModelRenderer(canvas:HTMLCanvasElement, model:Model, onError:(message:string)=>void,
-  {interactive = true, onFirstFrame}: {interactive?: boolean; onFirstFrame?: () => void} = {}) {
+  {interactive = true, onFirstFrame, tint = [0.30, 0.64, 0.91]}:
+    {interactive?: boolean; onFirstFrame?: () => void; tint?: readonly [number, number, number]} = {}) {
   const gl=canvas.getContext('webgl',{antialias:true,alpha:false});
   if(!gl)throw Error('WebGL ist nicht verfügbar. Bitte WebView2 und Grafiktreiber prüfen.');
   const shaders:WebGLShader[]=[];let program:WebGLProgram|null=null,buffer:WebGLBuffer|null=null;
@@ -18,14 +19,15 @@ export function createModelRenderer(canvas:HTMLCanvasElement, model:Model, onErr
     const vertex=compile(gl.VERTEX_SHADER,`attribute vec3 position; attribute vec3 normal;
       uniform mat4 projection; uniform mat4 view; varying vec3 n;
       void main(){ n=normal; gl_Position=projection*view*vec4(position,1.0); }`);
-    const fragment=compile(gl.FRAGMENT_SHADER,`precision mediump float; varying vec3 n;
+    const fragment=compile(gl.FRAGMENT_SHADER,`precision mediump float; varying vec3 n; uniform vec3 tint;
       void main(){ vec3 normal=normalize(n); if(!gl_FrontFacing)normal=-normal;
         float light=0.35+0.65*max(dot(normal,normalize(vec3(0.5,-0.6,1.0))),0.0);
-        gl_FragColor=vec4(vec3(0.30,0.64,0.91)*light,1.0); }`);
+        gl_FragColor=vec4(tint*light,1.0); }`);
     program=gl.createProgram();if(!program)throw Error('WebGL-Programm fehlt');
     gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program);
     if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error('WebGL-Programm konnte nicht verknüpft werden');
     gl.useProgram(program);
+    gl.uniform3f(gl.getUniformLocation(program, 'tint'), ...tint);
     const radius=Math.hypot(...model.dimensions)/2;
     const vertices=new Float32Array(model.positions.length*2);
     for(let i=0;i<model.positions.length;i+=9){

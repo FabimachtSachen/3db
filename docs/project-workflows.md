@@ -2,6 +2,11 @@
 
 Ein Projekt öffnet im Reiter **Dateien**. Wähle eine Datei in der Liste, um
 Vorschau, 3MF-Druckinfos, Bambu Studio und die Dateihistorie zu erreichen.
+Die Dateiliste zeigt Kacheln mit kleinen Vorschaubildern für 3MF, STL, OBJ
+und unterstützte Rasterbilder. 3MF erscheint in Türkis, STL in Blau und OBJ
+in Violett. Weitere Formate erhalten ein Dateisymbol und ihr Formatkürzel.
+3db lädt sichtbare Kacheln nacheinander und hält erzeugte Bilder für die
+laufende Sitzung im Speicher. Die Modelldateien bleiben unverändert.
 In den **Dateioptionen** kannst du ein Modell als Kachelvorschau verwenden
 oder einer Variante zuweisen. Status, Tags und offene Pflichtpunkte stehen
 im Projektkopf. Die weiteren Reiter sind **Varianten & Drucke**, **Versionen**
