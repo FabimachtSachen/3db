@@ -8,23 +8,32 @@ mod model_preview;
 
 // Preview lookup deliberately bypasses database() / setup_root(): no schema, WAL,
 // manifests, history or cached thumbnails are written when loading a preview.
+fn preview_project_dir(id: &str) -> Result<PathBuf, String> {
+    let archive = root()?.canonicalize().map_err(|e| e.to_string())?;
+    let conn = Connection::open_with_flags(archive.join(".3db/3db.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let slug: String = conn.query_row("SELECT slug FROM projects WHERE id=?1", [id], |r| r.get(0))
+        .map_err(|_| "Projekt nicht gefunden")?;
+    if slug.is_empty() || slug.contains(['/', '\\', ':']) || slug == "." || slug == ".." {
+        return Err("Ungültiger Projektordner".into());
+    }
+    let projects = archive.join("Projects").canonicalize().map_err(|e| e.to_string())?;
+    let base = projects.join(slug).canonicalize().map_err(|e| e.to_string())?;
+    if !base.starts_with(&projects) { return Err("Projekt liegt außerhalb der Bibliothek".into()); }
+    Ok(base)
+}
+
 #[tauri::command]
-async fn read_model_preview(id: String, relative_path: Option<String>) -> Result<model_preview::PreviewSource, String> {
+async fn read_model_preview(id: String, relative_path: String) -> Result<model_preview::PreviewSource, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let archive = root()?.canonicalize().map_err(|e| e.to_string())?;
-        let conn = Connection::open_with_flags(archive.join(".3db/3db.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| e.to_string())?;
-        let slug: String = conn.query_row("SELECT slug FROM projects WHERE id=?1", [id], |r| r.get(0))
-            .map_err(|_| "Projekt nicht gefunden")?;
-        if slug.is_empty() || slug.contains(['/', '\\', ':']) || slug == "." || slug == ".." {
-            return Err("Ungültiger Projektordner".into());
-        }
-        let projects = archive.join("Projects").canonicalize().map_err(|e| e.to_string())?;
-        let base = projects.join(slug).canonicalize().map_err(|e| e.to_string())?;
-        if !base.starts_with(&projects) { return Err("Projekt liegt außerhalb der Bibliothek".into()); }
-        if let Some(path) = relative_path {
-            return model_preview::read(&base, &path);
-        }
+        model_preview::read(&preview_project_dir(&id)?, &relative_path)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_model_preview_candidates(id: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = preview_project_dir(&id)?;
         let mut files = walk_files(&base)?;
         files.retain(|file| matches!(file.extension.as_str(), "stl" | "3mf"));
         // Prefer the Models folder and then a standalone STL over a slicer project.
@@ -34,8 +43,7 @@ async fn read_model_preview(id: String, relative_path: Option<String>) -> Result
             };
             priority(a).cmp(&priority(b)).then_with(|| a.relative_path.cmp(&b.relative_path))
         });
-        files.iter().find_map(|file| model_preview::read(&base, &file.relative_path).ok())
-            .ok_or_else(|| "Kein Modell für die Projektvorschau verfügbar".into())
+        Ok(files.into_iter().map(|file| file.relative_path).collect())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -1403,7 +1411,7 @@ pub fn run(){
   tauri::Builder::default()
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![read_model_preview,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
+    .invoke_handler(tauri::generate_handler![read_model_preview,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
     .run(tauri::generate_context!())
     .expect("3db konnte nicht gestartet werden");
 }

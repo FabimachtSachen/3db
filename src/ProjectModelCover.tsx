@@ -1,7 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import {useEffect, useRef, useState} from 'react';
 import type {PointerEvent, ReactNode} from 'react';
-import type {PreviewSource} from './modelGeometry';
+import type {Model, PreviewSource} from './modelGeometry';
 import type {createModelRenderer} from './modelRenderer';
 
 export default function ProjectModelCover({projectId, children}: {
@@ -18,6 +18,8 @@ export default function ProjectModelCover({projectId, children}: {
   const viewer = useRef<ReturnType<typeof createModelRenderer> | null>(null);
   const horizontalPosition = useRef(0);
   const hasThumbnail = useRef(false);
+  const cachedModelPath = useRef<string | undefined>(undefined);
+  const [unavailable, setUnavailable] = useState(false);
   const pointerInside = useRef(false);
   const renderModel = visible && (!initialRenderDone || hovering);
 
@@ -41,9 +43,34 @@ export default function ProjectModelCover({projectId, children}: {
           import('./modelRenderer'),
         ]);
         if (cancelled) return;
-        const source = await invoke<PreviewSource>('read_model_preview', {id: projectId, relativePath: null});
+        const candidates = await invoke<string[]>('list_model_preview_candidates', {id: projectId});
+        const preferred = cachedModelPath.current;
+        if (preferred && candidates.includes(preferred)) {
+          candidates.splice(candidates.indexOf(preferred), 1);
+          candidates.unshift(preferred);
+        }
+        let model: Model | undefined;
+        for (const relativePath of candidates) {
+          if (cancelled) return;
+          try {
+            const source = await invoke<PreviewSource>('read_model_preview', {id: projectId, relativePath});
+            if (cancelled) return;
+            model = parseModel(source);
+            cachedModelPath.current = relativePath;
+            break;
+          } catch {
+            // A readable file can still exceed the geometry limit or fail to parse.
+          }
+        }
         if (cancelled) return;
-        viewer.current = renderer.createModelRenderer(element, parseModel(source), () => {
+        if (!model) {
+          setUnavailable(candidates.length > 0);
+          setInitialRenderDone(true);
+          return;
+        }
+        setUnavailable(false);
+        viewer.current = renderer.createModelRenderer(element, model, () => {
+          setUnavailable(true);
           setReady(false);
           setInitialRenderDone(true);
         }, {
@@ -64,6 +91,7 @@ export default function ProjectModelCover({projectId, children}: {
       } catch {
         // Projects without previewable geometry keep their regular cover.
         if (!cancelled) {
+          setUnavailable(true);
           setReady(false);
           setInitialRenderDone(true);
         }
@@ -91,7 +119,8 @@ export default function ProjectModelCover({projectId, children}: {
     setHovering(true);
   }
 
-  return <span ref={cover} className="cover" onPointerEnter={followPointer} onPointerMove={followPointer}
+  return <span ref={cover} className="cover" title={unavailable ? 'Keine darstellbare 3D-Vorschau verfügbar' : undefined}
+    onPointerEnter={followPointer} onPointerMove={followPointer}
     onPointerLeave={() => {pointerInside.current = false; setHovering(false)}}>
     {children}
     {thumbnail && <img className="cover-model-image" src={thumbnail} alt="" draggable={false}/>}
