@@ -16,8 +16,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: npm
@@ -63,7 +63,7 @@ jobs:
           if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne 'Preserve this user file.') {
             throw 'The installer changed the existing library fixture.'
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: 3db-windows-x64-installer
           path: |
