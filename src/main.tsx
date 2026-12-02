@@ -5,6 +5,7 @@ import {open} from '@tauri-apps/plugin-dialog';
 import {getCurrentWebview} from '@tauri-apps/api/webview';
 import {FolderOpen, LayoutDashboard, Library, Settings, Plus, Search, File, ExternalLink, Archive, ArrowLeft, Moon, Sun, Tag, X, RotateCw, GitBranch, Save, ChevronDown, ChevronUp, Upload, History, Copy, FolderInput} from 'lucide-react';
 import './style.css';
+import ProjectModelCover from './ProjectModelCover';
 const ModelPreview = lazy(() => import('./ModelPreview'));
 
 type Status='idea'|'working'|'testing'|'finished';
@@ -320,7 +321,7 @@ function App(){
   catch(e){setError(String(e))}finally{setDetailsBusy(false)}
  };
  const card=(p:Project)=><button className={'project-card '+(!showPreviews?'compact':'')} key={p.id} onClick={()=>{setChosen(p.id);setPage('projects');setNotice('')}}>
-   {showPreviews&&<div className="cover"><span className="cover-symbol">{p.status==='finished'?'◈':p.status==='working'?'⬡':'◇'}</span><span className="cover-type">{p.fileCount} Dateien</span></div>}
+   {showPreviews&&<ProjectModelCover key={p.updatedAt+":"+p.fileCount} projectId={p.id}><span className="cover-symbol">{p.status==='finished'?'◈':p.status==='working'?'⬡':'◇'}</span><span className="cover-type">{p.fileCount} Dateien</span></ProjectModelCover>}
    <div className="card-content"><div className="card-title">{p.name}</div>{!showPreviews&&<p className="description">{p.description||'Keine Beschreibung'}</p>}
    <div className="card-bottom">{checkSummaries[p.id]&&<span className={"tag completeness-tag "+(checkSummaries[p.id].complete?"complete":"incomplete")}>{checkSummaries[p.id].percent}% vollständig</span>}{categories[p.id]&&<span className="tag">{categories[p.id]}</span>}<span className={'status '+p.status}>{statusNames[p.status]}</span><span className="muted">{date(p.updatedAt)}</span></div>
    <div className="tags">{p.tags.slice(0,3).map(t=><span className="tag" key={t}>{t}</span>)}{!showPreviews&&<span className="muted">{p.fileCount} Dateien</span>}</div></div></button>;

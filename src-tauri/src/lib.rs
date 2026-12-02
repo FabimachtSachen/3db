@@ -9,7 +9,7 @@ mod model_preview;
 // Preview lookup deliberately bypasses database() / setup_root(): no schema, WAL,
 // manifests, history or cached thumbnails are written when loading a preview.
 #[tauri::command]
-async fn read_model_preview(id: String, relative_path: String) -> Result<model_preview::PreviewSource, String> {
+async fn read_model_preview(id: String, relative_path: Option<String>) -> Result<model_preview::PreviewSource, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let archive = root()?.canonicalize().map_err(|e| e.to_string())?;
         let conn = Connection::open_with_flags(archive.join(".3db/3db.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -22,7 +22,20 @@ async fn read_model_preview(id: String, relative_path: String) -> Result<model_p
         let projects = archive.join("Projects").canonicalize().map_err(|e| e.to_string())?;
         let base = projects.join(slug).canonicalize().map_err(|e| e.to_string())?;
         if !base.starts_with(&projects) { return Err("Projekt liegt außerhalb der Bibliothek".into()); }
-        model_preview::read(&base, &relative_path)
+        if let Some(path) = relative_path {
+            return model_preview::read(&base, &path);
+        }
+        let mut files = walk_files(&base)?;
+        files.retain(|file| matches!(file.extension.as_str(), "stl" | "3mf"));
+        // Prefer the Models folder and then a standalone STL over a slicer project.
+        files.sort_by(|a, b| {
+            let priority = |file: &ProjectFile| {
+                (!file.relative_path.starts_with("Models/"), file.extension != "stl")
+            };
+            priority(a).cmp(&priority(b)).then_with(|| a.relative_path.cmp(&b.relative_path))
+        });
+        files.iter().find_map(|file| model_preview::read(&base, &file.relative_path).ok())
+            .ok_or_else(|| "Kein Modell für die Projektvorschau verfügbar".into())
     }).await.map_err(|e| e.to_string())?
 }
 

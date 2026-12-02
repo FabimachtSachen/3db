@@ -1,7 +1,8 @@
 import type {Model} from './modelGeometry';
 
 // Small, demand-rendered WebGL viewer: no library files, thumbnails or preferences are written.
-export function createModelRenderer(canvas:HTMLCanvasElement, model:Model, onError:(message:string)=>void) {
+export function createModelRenderer(canvas:HTMLCanvasElement, model:Model, onError:(message:string)=>void,
+  {interactive = true, onFirstFrame}: {interactive?: boolean; onFirstFrame?: () => void} = {}) {
   const gl=canvas.getContext('webgl',{antialias:true,alpha:false});
   if(!gl)throw Error('WebGL ist nicht verfügbar. Bitte WebView2 und Grafiktreiber prüfen.');
   const shaders:WebGLShader[]=[];let program:WebGLProgram|null=null,buffer:WebGLBuffer|null=null;
@@ -46,6 +47,7 @@ export function createModelRenderer(canvas:HTMLCanvasElement, model:Model, onErr
       const right=normalize(cross([0,0,1],direction));
       return {direction,right,up:cross(direction,right)};
     };
+    let firstFrame = true;
     const draw=()=>{
       frame=0;if(disposed||gl.isContextLost())return;
       const ratio=Math.min(window.devicePixelRatio||1,2);
@@ -56,6 +58,10 @@ export function createModelRenderer(canvas:HTMLCanvasElement, model:Model, onErr
       const {direction:z,right:x,up:y}=basis(),eye=z.map((v,i)=>pan[i]+v*distance);
       gl.uniformMatrix4fv(view,false,new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1]));
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.drawArrays(gl.TRIANGLES,0,model.positions.length/3);
+      if (firstFrame) {
+        firstFrame = false;
+        onFirstFrame?.();
+      }
     };
     const request=()=>{if(!disposed&&!frame)frame=requestAnimationFrame(draw)};
     const reset=()=>{
@@ -90,11 +96,18 @@ export function createModelRenderer(canvas:HTMLCanvasElement, model:Model, onErr
       if(['+','=','-','Home'].includes(e.key)){e.preventDefault();if(e.key==='Home')reset();else zoom(e.key==='-'?0.15:-0.15)}
     };
     const lost=(e:Event)=>{e.preventDefault();onError('Grafikkontext verloren. Bitte Vorschau neu laden.')};
-    canvas.addEventListener('pointerdown',down);canvas.addEventListener('pointermove',drag);
-    canvas.addEventListener('pointerup',up);canvas.addEventListener('pointercancel',up);canvas.addEventListener('lostpointercapture',up);
-    canvas.addEventListener('wheel',wheel,{passive:false});canvas.addEventListener('contextmenu',menu);canvas.addEventListener('keydown',key);canvas.addEventListener('webglcontextlost',lost);
+    if (interactive) {
+      canvas.addEventListener('pointerdown',down);canvas.addEventListener('pointermove',drag);
+      canvas.addEventListener('pointerup',up);canvas.addEventListener('pointercancel',up);canvas.addEventListener('lostpointercapture',up);
+      canvas.addEventListener('wheel',wheel,{passive:false});canvas.addEventListener('contextmenu',menu);canvas.addEventListener('keydown',key);
+    }
+    canvas.addEventListener('webglcontextlost',lost);
     const observer=new ResizeObserver(request);observer.observe(canvas);reset();
-    return {reset,zoom,dispose:()=>{
+    const setHorizontalOrbit = (position: number) => {
+      yaw = -Math.PI / 4 - Math.max(-1, Math.min(1, position)) * Math.PI / 2;
+      request();
+    };
+    return {reset,zoom,setHorizontalOrbit,dispose:()=>{
       disposed=true;cancelAnimationFrame(frame);observer.disconnect();
       canvas.removeEventListener('pointerdown',down);canvas.removeEventListener('pointermove',drag);canvas.removeEventListener('pointerup',up);
       canvas.removeEventListener('pointercancel',up);canvas.removeEventListener('lostpointercapture',up);canvas.removeEventListener('wheel',wheel);

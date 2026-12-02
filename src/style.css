@@ -136,3 +136,6 @@
 .model-preview .model-canvas:active{cursor:grabbing}
 .model-preview .model-canvas:focus-visible{outline:3px solid #65b5f5;outline-offset:3px}
 .model-preview .buttons{flex-wrap:wrap}
+.cover-model-image{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.cover-model-pending{visibility:hidden}
+.cover .cover-type{z-index:1}
