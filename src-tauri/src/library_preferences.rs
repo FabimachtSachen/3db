@@ -46,7 +46,17 @@ fn validate_library(path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn set_next_library(path: String) -> Result<String, String> {
+pub async fn set_next_library(path: String, migrate: Option<bool>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || select_library(&path, migrate.unwrap_or(false)))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn restart_after_library_transfer(app: tauri::AppHandle) {
+    app.restart();
+}
+
+fn select_library(path: &str, migrate: bool) -> Result<String, String> {
     if std::env::var_os("THREEDB_AUDIT_ROOT").is_some() {
         return Err("Die Ablage ist im isolierten Audit-Modus fest vorgegeben.".into());
     }
@@ -62,7 +72,7 @@ pub fn set_next_library(path: String) -> Result<String, String> {
             }
         }
     }
-    validate_library(&chosen)?;
+    if !migrate { validate_library(&chosen)?; }
     let probe = chosen.join(format!(".3db-write-test-{}", uuid::Uuid::new_v4()));
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&probe)
         .map_err(|e| format!("Bibliotheksordner ist nicht beschreibbar: {e}"))?;
@@ -71,6 +81,9 @@ pub fn set_next_library(path: String) -> Result<String, String> {
     let path = config_path()?;
     fs::create_dir_all(path.parent().ok_or("Konfigurationsordner fehlt")?).map_err(|e| e.to_string())?;
     let data = serde_json::to_vec(&chosen).map_err(|e| e.to_string())?;
+    if migrate {
+        super::library_transfer::copy_library(&super::root()?, &chosen)?;
+    }
     write_atomic(&path, &data)?;
     Ok(chosen.display().to_string())
 }

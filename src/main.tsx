@@ -96,13 +96,19 @@ function App(){
      setRenderingPreviews(false);
    }
  };
- const chooseLibrary = async () => {
+ const [movingLibrary, setMovingLibrary] = useState(false);
+ const [movedLibrary, setMovedLibrary] = useState('');
+ const chooseLibrary = async (migrate = false) => {
    try {
      const selected = await open({directory:true, multiple:false, title:'3db-Projektbibliothek auswählen'});
      if (typeof selected !== 'string') return;
-     setNextLibrary(await invoke<string>('set_next_library', {path:selected}));
+     if (migrate && !window.confirm('Die Bibliothek in den leeren Zielordner übernehmen? Schließe vorher weitere 3db-Fenster und Programme, die diese Projektdateien bearbeiten. Der bisherige Ordner bleibt als Rückfallkopie erhalten.')) return;
+     if (migrate) setMovingLibrary(true);
+     const target = await invoke<string>('set_next_library', {path:selected, migrate});
+     setNextLibrary(target);
+     if (migrate) setMovedLibrary(target);
      setError('');
-   } catch (error) { setError(String(error)); }
+   } catch (error) { setError(String(error)); } finally { setMovingLibrary(false); }
  };
  const load=async()=>{try{setProjects(await invoke<Project[]>('list_projects'));setLibraryPath(await invoke<string>('get_library_path'));setError('')}catch(e){setError(String(e))}};
  useEffect(()=>{void load()},[]);
@@ -497,6 +503,8 @@ function App(){
        <button className="btn" style={{marginTop:12}} onClick={()=>{setPanels(defaultPanels);setLayoutColumns(2)}}>Standardlayout wiederherstellen</button>
       </section>
       <section className="panel settings"><h2>Audit-Protokoll</h2><p>Lokale Diagnose für 3db. Erfasst Zeitstempel, Funktionsnamen und Erfolg oder Fehler – keine Dateinamen, Projektnamen oder Inhalte. Prüfe die Datei vor dem Weitergeben.</p><button className="btn" onClick={()=>void invoke('open_diagnostic_folder').catch(e=>setError(String(e)))}>📁 Log-Ordner im Explorer öffnen</button><p className="muted">Pfad: %LOCALAPPDATA%\3db\logs\3db-audit.log. Bei Bedarf ältere Datei 3db-audit.log.old beilegen.</p></section><section className="panel settings"><h2>Projektablage</h2><p>3db verwendet einen verwalteten Hauptordner.</p><div className="path">{libraryPath||'Wird beim Start ermittelt'}</div><button className="btn" onClick={()=>void chooseLibrary()}>Bibliotheksordner wählen</button>
+      <button className="btn" disabled={renderingPreviews||movingLibrary} onClick={()=>void chooseLibrary(true)}>Bestehende Bibliothek umziehen</button>
+      <p className="muted">Der Umzug übernimmt Projekte, Datenbank, Versionen und Vorschaubilder in einen leeren Ordner. Der bisherige Ordner bleibt als Rückfallkopie erhalten.</p>
       <p className="muted">Wähle einen leeren Ordner für eine neue Bibliothek oder den Ordner einer bestehenden 3db-Bibliothek. Bestehende Dateien werden dabei nicht verschoben. Der Wechsel gilt ab dem nächsten Programmstart.</p>
       {nextLibrary&&<p role="status">Beim nächsten Start: {nextLibrary}</p>}</section>
       <section className="panel settings"><h2>Vorschaubilder</h2>
@@ -505,6 +513,13 @@ function App(){
       {previewProgress&&<p role="status">{previewProgress}</p>}</section>
     </>}
    </main>
+   {(movingLibrary||movedLibrary)&&<div className="backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="Bibliotheksumzug">
+     <h2>{movingLibrary?'Bibliothek wird übernommen':'Bibliothek übertragen'}</h2>
+     {movingLibrary?<p role="status">3db kopiert und prüft die Projektdateien. Lass das Fenster bis zum Abschluss geöffnet.</p>:<>
+       <p>Nach dem Neustart arbeitet 3db mit der Bibliothek unter {movedLibrary}.</p>
+       <button className="btn primary" autoFocus onClick={()=>void invoke('restart_after_library_transfer').catch(e=>setError(String(e)))}>3db neu starten</button>
+     </>}
+   </div></div>}
    {modal&&<div className="backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setModal(null)}}><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="form-title"><div className="dialog-heading"><h2 id="form-title">{modal==='new'?'Neues Projekt':'Projekt bearbeiten'}</h2><button className="icon" onClick={()=>setModal(null)}><X size={18}/></button></div><form onSubmit={submit}><label>Projektname *<input autoFocus value={form.name} maxLength={120} onChange={e=>setForm({...form,name:e.target.value})} placeholder="z. B. Laptopständer" required/></label><label>Beschreibung<textarea value={form.description} maxLength={5000} onChange={e=>setForm({...form,description:e.target.value})} rows={3} placeholder="Was möchtest du drucken?"/></label><label>Status<select value={form.status} onChange={e=>setForm({...form,status:e.target.value as Status})}>{Object.entries(statusNames).map(([s,l])=><option key={s} value={s}>{l}</option>)}</select></label><label>Tags <span className="muted">(mit Komma trennen)</span><div className="tagsinput"><Tag size={16}/><input value={formTagsText} onChange={e=>setFormTagsText(e.target.value)} placeholder="Büro, BMW, Zubehör"/></div></label>{modal==='new'&&<p className="form-note">Es entstehen die Ordner Models, Printfiles, Images und Documents sowie eine project.json.</p>}<div className="buttons end"><button type="button" className="btn" onClick={()=>setModal(null)}>Abbrechen</button><button type="submit" className="btn primary" disabled={busy||!form.name.trim()}>{busy?'Speichern…':modal==='new'?'Projekt erstellen':'Speichern'}</button></div></form></div></div>}
  </div>;
 }

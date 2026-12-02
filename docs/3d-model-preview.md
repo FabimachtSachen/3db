@@ -15,7 +15,14 @@ images are stored outside the managed project files and their version history.
 
 Use **Einstellungen → Projektablage → Bibliotheksordner wählen** to choose an
 empty directory or an existing library. The choice takes effect after restart.
-Projects are not transferred automatically. The Windows NSIS installer has a
+To take the current library with you, choose **Bestehende Bibliothek umziehen**
+and select an empty directory. Close other 3db windows and applications editing
+the files before starting. 3db copies the library, checks the SQLite snapshot
+and file hashes, then switches to the destination on restart. The previous
+folder remains available as a backup. Allow space for a full copy on the target
+drive and write access to the parent of the selected directory.
+
+The Windows NSIS installer has a
 separate destination directory page for selecting the program drive.
 
 ## Scope and repository analysis
