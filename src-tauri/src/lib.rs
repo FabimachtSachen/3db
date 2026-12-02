@@ -8,6 +8,7 @@ mod model_preview;
 mod library_preferences;
 mod library_transfer;
 mod preview_cache;
+mod project_tools;
 
 // Preview lookup deliberately bypasses database() / setup_root(): no schema, WAL,
 // manifests, history or cached thumbnails are written when loading a preview.
@@ -236,6 +237,18 @@ fn initialize_database_schema(conn: &mut Connection) -> Result<(), String> {
           UNIQUE(project_id,id)
         );
         CREATE INDEX IF NOT EXISTS idx_variants_project ON variants(project_id);
+        CREATE TABLE IF NOT EXISTS print_entries (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          variant_id TEXT,
+          variant_name TEXT NOT NULL,
+          material TEXT NOT NULL,
+          profile TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK(outcome IN ('success','partial','failed')),
+          notes TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_print_entries_project ON print_entries(project_id,created_at);
         CREATE TABLE IF NOT EXISTS variant_files (
           project_id TEXT NOT NULL,
           variant_id TEXT NOT NULL,
@@ -1421,7 +1434,7 @@ pub fn run(){
   tauri::Builder::default()
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![library_preferences::set_next_library,library_preferences::restart_after_library_transfer,preview_cache::get_project_preview_selection,preview_cache::set_project_preview_selection,preview_cache::read_project_thumbnail,preview_cache::save_project_thumbnail,read_model_preview,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
+    .invoke_handler(tauri::generate_handler![project_tools::project_file_index,project_tools::list_print_entries,project_tools::append_print_entry,project_tools::open_model_in_bambu,library_transfer::create_library_backup,library_transfer::verify_library_backup,library_transfer::restore_library_backup,library_preferences::set_next_library,library_preferences::restart_after_library_transfer,preview_cache::get_project_preview_selection,preview_cache::set_project_preview_selection,preview_cache::read_project_thumbnail,preview_cache::save_project_thumbnail,read_model_preview,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
     .run(tauri::generate_context!())
     .expect("3db konnte nicht gestartet werden");
 }

@@ -145,3 +145,10 @@
 .project-preview-settings label{display:block;margin-bottom:6px}
 .project-preview-settings select{min-width:0;max-width:100%}
 .project-preview-settings p{margin-top:8px}
+.project-tool-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}
+.project-tool-form label{display:grid;gap:4px;min-width:0}
+.project-tool-form button{align-self:end}
+.file-search-results{overflow-wrap:anywhere}
+.file-search-results ul{margin:8px 0;padding-left:22px}
+.file-search-match{outline:2px solid var(--blue);outline-offset:2px;border-radius:6px}
+.file-search-results button{white-space:normal;text-align:left}

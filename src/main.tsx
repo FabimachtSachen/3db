@@ -7,11 +7,28 @@ import {FolderOpen, LayoutDashboard, Library, Settings, Plus, Search, File, Exte
 import './style.css';
 import ProjectModelCover from './ProjectModelCover';
 import ProjectPreviewSettings from './ProjectPreviewSettings';
+import ProjectVersionComparison from './ProjectVersionComparison';
+import ProjectPrintHistory from './ProjectPrintHistory';
+import LibraryBackupSettings from './LibraryBackupSettings';
+import {acceptsFileType, matchingFiles} from './projectSearch';
+import type {FileFilter} from './projectSearch';
 import {prerenderProject} from './projectThumbnails';
 const ModelPreview = lazy(() => import('./ModelPreview'));
 
 type Status='idea'|'working'|'testing'|'finished';
 type Project={id:string;name:string;slug:string;description:string;status:Status;tags:string[];createdAt:string;updatedAt:string;archived:boolean;fileCount:number};
+type SavedFilter={name:string;query:string;status:string;category:string;completeness:string;archived:boolean;fileType:FileFilter;recent:boolean};
+const builtInFilters: SavedFilter[] = [
+  {name:'Druckbereit',query:'',status:'all',category:'all',completeness:'complete',archived:false,fileType:'3mf',recent:false},
+  {name:'3MF fehlt',query:'',status:'all',category:'all',completeness:'all',archived:false,fileType:'missing3mf',recent:false},
+  {name:'In den letzten 7 Tagen geändert',query:'',status:'all',category:'all',completeness:'all',archived:false,fileType:'all',recent:true},
+];
+function readSavedFilters(): SavedFilter[] {
+  try {
+    const value = JSON.parse(localStorage.getItem('3db.projectFilters') || '[]');
+    return Array.isArray(value) ? value.filter(item => item && typeof item.name === 'string') : [];
+  } catch {return [];}
+}
 type ProjectFile={relativePath:string;extension:string;sizeBytes:number};
 type FileChange={relativePath:string;kind:'added'|'modified'|'missing';sizeBytes:number};
 type ScanResult={changes:FileChange[];baselineCreated:boolean};
@@ -327,7 +344,90 @@ function App(){
    if(expandedVersion===id){setExpandedVersion(null);return}
    try{const v=await invoke<VersionFile[]>('list_version_files',{versionId:id});setSnapshotFiles(v);setExpandedVersion(id)}catch(e){setError(String(e))}
  };
- const visible=useMemo(()=>projects.filter(p=>(includeArchived||!p.archived)&&(filter==='all'||p.status===filter)&&(categoryFilter==='all'||(categories[p.id]||'')===categoryFilter)&&(completenessFilter==='all'||(checkSummaries[p.id]&&(completenessFilter==='complete'?checkSummaries[p.id].complete:!checkSummaries[p.id].complete)))&&[p.name,p.description,categories[p.id]||'',...p.tags].join(' ').toLowerCase().includes(search.trim().toLowerCase())),[projects,includeArchived,filter,categoryFilter,categories,search,completenessFilter,checkSummaries]);
+ const [fileType, setFileType] = useState<FileFilter>('all');
+ const [recentOnly, setRecentOnly] = useState(false);
+ const [fileIndex, setFileIndex] = useState<Record<string, ProjectFile[]>>({});
+ const [indexBusy, setIndexBusy] = useState(false);
+ const [indexRevision, setIndexRevision] = useState(0);
+ const [savedFilters, setSavedFilters] = useState(readSavedFilters);
+ const [activeFilter, setActiveFilter] = useState('');
+ const [fileMatch, setFileMatch] = useState<{projectId:string; path:string} | null>(null);
+ const [backupBusy, setBackupBusy] = useState(false);
+ const [bambuPath, setBambuPath] = useState(() => localStorage.getItem('3db.bambuExecutable') || '');
+ const projectIndexKey = JSON.stringify(projects.map(project => project.id));
+ useEffect(() => {
+   if (page !== 'projects' || chosen) return;
+   let active = true;
+   setIndexBusy(true);
+   const ids: string[] = JSON.parse(projectIndexKey);
+   void invoke<Record<string, ProjectFile[]>>('project_file_index', {ids}).then(index => {
+     if (active) setFileIndex(index);
+   }).catch(error => {if (active) setError(String(error));})
+     .finally(() => {if (active) setIndexBusy(false);});
+   return () => {active = false;};
+ }, [page, chosen, projectIndexKey, indexRevision]);
+ useEffect(() => {
+   if (chosen && fileMatch?.projectId === chosen) setFileAreaOpen(true);
+ }, [chosen, fileMatch]);
+ function selectSavedFilter(value: string) {
+   setActiveFilter(value);
+   const preset = value.startsWith('built:') ? builtInFilters[Number(value.slice(6))]
+     : value.startsWith('saved:') ? savedFilters[Number(value.slice(6))] : undefined;
+   setSearch(preset?.query ?? ''); setFilter(preset?.status ?? 'all');
+   setCategoryFilter(preset?.category ?? 'all'); setCompletenessFilter(preset?.completeness ?? 'all');
+   setIncludeArchived(preset?.archived ?? false); setFileType(preset?.fileType ?? 'all');
+   setRecentOnly(preset?.recent ?? false);
+ }
+ function saveSearchFilter() {
+   const name = window.prompt('Name für diese Filteransicht')?.trim().slice(0, 100);
+   if (!name) return;
+   const preset = {name, query:search, status:filter, category:categoryFilter,
+     completeness:completenessFilter, archived:includeArchived, fileType, recent:recentOnly};
+   const existing = savedFilters.findIndex(item => item.name.toLowerCase() === name.toLowerCase());
+   if (existing >= 0 && !window.confirm('Die gespeicherte Filteransicht ersetzen?')) return;
+   const next = [...savedFilters];
+   const index = existing >= 0 ? existing : next.length;
+   next[index] = preset;
+   localStorage.setItem('3db.projectFilters', JSON.stringify(next));
+   setSavedFilters(next); setActiveFilter('saved:' + index);
+ }
+ function removeSearchFilter() {
+   if (!activeFilter.startsWith('saved:')) return;
+   const next = savedFilters.filter((_, index) => index !== Number(activeFilter.slice(6)));
+   localStorage.setItem('3db.projectFilters', JSON.stringify(next));
+   setSavedFilters(next); setActiveFilter('');
+ }
+ async function chooseBambu() {
+   const path = await open({multiple:false, title:'bambu-studio.exe auswählen', filters:[{name:'Windows-Programm',extensions:['exe']}]});
+   if (typeof path !== 'string') return null;
+   if (!/(^|[\\/])bambu-studio\.exe$/i.test(path)) throw Error('Bitte die Datei bambu-studio.exe auswählen.');
+   localStorage.setItem('3db.bambuExecutable', path);
+   setBambuPath(path);
+   return path;
+ }
+ async function openInBambu(id: string, relativePath: string) {
+   try {
+     const executable = bambuPath || await chooseBambu();
+     if (executable) await invoke('open_model_in_bambu', {id, relativePath, executable});
+   } catch (error) {setError(String(error));}
+ }
+ const fileTypes = useMemo(() => [...new Set([
+   '3mf', 'stl', 'obj', ...Object.values(fileIndex).flatMap(files => files.map(file => file.extension.toLowerCase())),
+   ...(!['all','missing3mf'].includes(fileType) ? [fileType] : []),
+ ])].filter(type => type && type !== 'all').sort(), [fileIndex, fileType]);
+ const query = search.trim().toLowerCase();
+ const matches = useMemo(() => new Map(projects.map(project =>
+   [project.id, matchingFiles(fileIndex[project.id] ?? [], query, fileType)])),
+   [projects, fileIndex, query, fileType]);
+ const visible = projects.filter(project => (includeArchived || !project.archived)
+   && (filter === 'all' || project.status === filter)
+   && (categoryFilter === 'all' || categories[project.id] === categoryFilter)
+   && (completenessFilter === 'all' || (checkSummaries[project.id]
+     && checkSummaries[project.id].complete === (completenessFilter === 'complete')))
+   && (!recentOnly || Date.parse(project.updatedAt) >= Date.now() - 7 * 86400000)
+   && acceptsFileType(fileIndex[project.id], fileType)
+   && (!query || [project.name, project.description, categories[project.id] || '', ...project.tags]
+     .join(' ').toLowerCase().includes(query) || !!matches.get(project.id)?.length));
  const active=projects.filter(p=>!p.archived);
  const dashboard=active.filter(p=>dashboardFilter==='all'||p.status===dashboardFilter);
  const counts={all:active.length,working:active.filter(p=>p.status==='working').length,finished:active.filter(p=>p.status==='finished').length,idea:active.filter(p=>p.status==='idea').length};
@@ -396,7 +496,7 @@ function App(){
        <div className="panel-heading"><div><h2><GitBranch size={18}/> Versionsverwaltung</h2><p>Freigegebene Stände enthalten sämtliche Projektdateien inklusive project.json. Änderungen als geprüft markieren ist eine getrennte Funktion.</p></div></div>
        <div className="version-create"><label>Änderungstyp<select value={versionKind} onChange={e=>setVersionKind(e.target.value as VersionBump)}><option value="minor">Minor (+0.1)</option><option value="major">Major (+1.0)</option></select></label><label>Nächste Versionsnummer<input value={nextLabel} readOnly aria-label="Automatisch berechnete Versionsnummer" title="Wird automatisch aus bisherigen gültigen Versionen ermittelt"/></label><label>Beschreibung (optional)<input value={versionDescription} maxLength={2000} placeholder="Was ist neu?" onChange={e=>setVersionDescription(e.target.value)}/></label><button className="btn primary" disabled={versionBusy} onClick={()=>void releaseVersion()}><Save size={16}/> {versionBusy?'Sichere…':'Version freigeben'}</button></div><p className="muted version-rule">Major erhöht die Hauptversion und setzt Minor auf 0. Minor erhöht nur die Unterversion. Ältere, frei benannte Versionen bleiben bestehen, beeinflussen aber die automatische Nummerierung nicht.</p>
        <div className="snapshot-tip">Die Sicherung ist unveränderlich und speichert identische Dateiinhalte nur einmal. Alte Versionen werden hier noch nicht wiederhergestellt.</div>
-       <h3>Versionshistorie ({versions.length})</h3>
+       <ProjectVersionComparison key={current.id} versions={versions}/><h3>Versionshistorie ({versions.length})</h3>
        {versions.length?versions.map(v=><div className="version-entry" key={v.id}><button className="version-entry-head" onClick={()=>void toggleVersion(v.id)}><div><strong>{v.label}</strong><small>{date(v.createdAt)} · {v.fileCount} Dateien · {bytes(v.totalSizeBytes)}</small>{v.description&&<small>{v.description}</small>}</div>{expandedVersion===v.id?<ChevronUp size={17}/>:<ChevronDown size={17}/>}</button>{expandedVersion===v.id&&<div className="version-files">{snapshotFiles.map(f=><div className="version-file" key={f.relativePath}><span>{f.relativePath}</span><small>{bytes(f.sizeBytes)} · SHA-256 {f.sha256.slice(0,12)}…</small></div>)}</div>}</div>):<p className="muted">Noch keine freigegebene Version vorhanden.</p>}
       </section>),
         completeness: (<section className="panel metadata-panel checklist-panel">
@@ -424,7 +524,7 @@ function App(){
          <label>Quelle (URL)<input maxLength={1000} type="url" value={details.sourceUrl} placeholder="https://…" onChange={e=>setDetails(v=>({...v,sourceUrl:e.target.value}))}/></label>
        </div><div className="buttons end"><button className="btn primary" disabled={detailsBusy} onClick={()=>void saveDetails()}><Save size={15}/> {detailsBusy?'Speichert…':'Metadaten speichern'}</button></div><p className="muted">Daten werden in SQLite und project.json abgelegt. Bereits vorhandene Projekte bleiben erhalten.</p></>}
       </section>),
-        variants: (<section className="panel variant-panel">
+        variants: (<section className="panel variant-panel"><ProjectPrintHistory key={current.id} id={current.id} variants={variantInfo.variants}/>
        <div className="panel-heading"><div><h2>Projektvarianten ({variantInfo.variants.length})</h2><p>Einfarbig, mehrfarbig oder andere Ausführungen verwalten. Alle Varianten nutzen dieselben Projektordner und Stammdaten.</p></div></div>
        <div className="variant-form"><label>Variantenname<input maxLength={80} value={variantName} onChange={e=>setVariantName(e.target.value)} placeholder="z. B. Einfarbig"/></label><label>Beschreibung (optional)<input maxLength={1000} value={variantDesc} onChange={e=>setVariantDesc(e.target.value)} placeholder="z. B. Für PLA"/></label><button className="btn primary" disabled={variantBusy||!variantName.trim()} onClick={()=>void saveVariant()}>{editVariant?'Änderungen speichern':'＋ Variante anlegen'}</button>{editVariant&&<button className="btn" onClick={()=>{setEditVariant(null);setVariantName('');setVariantDesc('')}}>Abbrechen</button>}</div>
        {variantInfo.variants.length?<div className="variant-grid">{variantInfo.variants.map(v=><div className="variant-card" key={v.id}><div className="variant-card-head"><strong>{v.name}</strong><span className="muted">{variantInfo.links.filter(l=>l.variantId===v.id).length} Dateien</span></div><p>{v.description||'Keine zusätzliche Beschreibung'}</p><div className="buttons"><button className="btn tiny" disabled={variantBusy} onClick={()=>{setEditVariant(v.id);setVariantName(v.name);setVariantDesc(v.description)}}>Bearbeiten</button><button className="btn tiny" disabled={variantBusy} onClick={()=>void removeVariant(current.id,v.id,v.name)}>Löschen</button></div></div>)}</div>:<p className="muted">Noch keine Varianten vorhanden. Erstelle die erste Variante, um Dateien zuzuordnen.</p>}
@@ -462,7 +562,7 @@ function App(){
        <div className={'dropzone '+(dragOver?'over':'')} aria-label="Dateien aus dem Explorer hier ablegen"><Upload size={22}/><strong>{dropBusy?'Dateien werden importiert…':dragOver?'Dateien hier ablegen':'Dateien hierher ziehen'}</strong><small>Dateien werden automatisch in Models, Printfiles, Images, Documents oder Other eingeordnet. Originale bleiben erhalten.</small></div>
        <div className="buttons space"><button className="btn" onClick={()=>void scanNow()}><RotateCw size={15}/> Aktualisieren</button><button className="btn" aria-expanded={fileAreaOpen} onClick={()=>setFileAreaOpen(v=>!v)}>{fileAreaOpen?<ChevronUp size={15}/>:<ChevronDown size={15}/>} {fileAreaOpen?"Dateiliste einklappen":"Dateiliste aufklappen"}</button>{fileAreaOpen&&files.length>0&&<button className="btn" onClick={()=>setFileHistoriesOpen(s=>s.size===files.length?new Set():new Set(files.map(f=>f.relativePath)))}>{fileHistoriesOpen.size===files.length?"Alle Historien einklappen":"Alle Historien aufklappen"}</button>}</div>
        {modelPreview?.projectId===current.id&&<Suspense fallback={<p role="status">Lade 3D-Vorschau …</p>}><ModelPreview key={modelPreview.projectId+':'+modelPreview.relativePath} projectId={modelPreview.projectId} relativePath={modelPreview.relativePath} onClose={()=>setModelPreview(null)}/></Suspense>}
-       {fileAreaOpen&&(files.length?files.map(f=><div className="file-item" key={f.relativePath}><div className="file-row"><div className="file-meta"><File size={17}/><div><strong>{f.relativePath}</strong><small>{bytes(f.sizeBytes)}</small></div></div>{['stl','3mf','obj'].includes(f.extension.toLowerCase())&&<button className="btn tiny" onClick={()=>setModelPreview({projectId:current.id,relativePath:f.relativePath})}>3D-Vorschau</button>}<button className="btn tiny" onClick={()=>void action('open_project_file',{id:current.id,relativePath:f.relativePath})}><ExternalLink size={14}/> Öffnen</button></div>{variantInfo.variants.length>0&&<div className="variant-file-assign"><span className="muted">Varianten:</span>{variantInfo.variants.map(v=><label className="variant-check" key={v.id}><input type="checkbox" disabled={variantBusy} checked={variantInfo.links.some(l=>l.relativePath===f.relativePath&&l.variantId===v.id)} onChange={e=>void assignVariant(current.id,f.relativePath,v.id,e.target.checked)}/>{v.name}</label>)}{!variantInfo.links.some(l=>l.relativePath===f.relativePath)&&<span className="muted">Gemeinsam (alle)</span>}</div>}<div className="file-history"><button type="button" className="file-history-toggle" aria-expanded={fileHistoriesOpen.has(f.relativePath)} onClick={()=>setFileHistoriesOpen(old=>{const next=new Set(old);if(next.has(f.relativePath))next.delete(f.relativePath);else next.add(f.relativePath);return next})}><History size={13}/> {fileHistory[f.relativePath]?.length??0} gespeicherte Dateistände {fileHistoriesOpen.has(f.relativePath)?<ChevronUp size={14}/>:<ChevronDown size={14}/>}</button>{fileHistoriesOpen.has(f.relativePath)&&(fileHistory[f.relativePath]||[]).map((r,i)=><div className="file-revision" key={r.id}><span>{date(r.capturedAt)} · {bytes(r.sizeBytes)} · {r.sha256.slice(0,10)}…{i===0?' · zuletzt erkannt':''}</span><button className="btn tiny" onClick={()=>void restoreRevision(current.id,r.id)}><Copy size={13}/> Als Kopie herstellen</button></div>)}</div></div> ):<div className="empty small-empty">Noch keine Dateien vorhanden. Ziehe STL-, 3MF- oder andere Dateien direkt hierher.</div>)}
+       {fileAreaOpen&&(files.length?files.map(f=><div className={"file-item"+(fileMatch?.projectId===current.id&&fileMatch.path===f.relativePath?" file-search-match":"")} key={f.relativePath}><div className="file-row"><div className="file-meta"><File size={17}/><div><strong>{f.relativePath}</strong><small>{bytes(f.sizeBytes)}</small></div></div>{['stl','3mf','obj'].includes(f.extension.toLowerCase())&&<button className="btn tiny" onClick={()=>setModelPreview({projectId:current.id,relativePath:f.relativePath})}>3D-Vorschau</button>}{['stl','3mf','obj','step','stp'].includes(f.extension.toLowerCase())&&<button className="btn tiny" onClick={()=>void openInBambu(current.id,f.relativePath)}>In Bambu Studio öffnen</button>}<button className="btn tiny" onClick={()=>void action('open_project_file',{id:current.id,relativePath:f.relativePath})}><ExternalLink size={14}/> Öffnen</button></div>{variantInfo.variants.length>0&&<div className="variant-file-assign"><span className="muted">Varianten:</span>{variantInfo.variants.map(v=><label className="variant-check" key={v.id}><input type="checkbox" disabled={variantBusy} checked={variantInfo.links.some(l=>l.relativePath===f.relativePath&&l.variantId===v.id)} onChange={e=>void assignVariant(current.id,f.relativePath,v.id,e.target.checked)}/>{v.name}</label>)}{!variantInfo.links.some(l=>l.relativePath===f.relativePath)&&<span className="muted">Gemeinsam (alle)</span>}</div>}<div className="file-history"><button type="button" className="file-history-toggle" aria-expanded={fileHistoriesOpen.has(f.relativePath)} onClick={()=>setFileHistoriesOpen(old=>{const next=new Set(old);if(next.has(f.relativePath))next.delete(f.relativePath);else next.add(f.relativePath);return next})}><History size={13}/> {fileHistory[f.relativePath]?.length??0} gespeicherte Dateistände {fileHistoriesOpen.has(f.relativePath)?<ChevronUp size={14}/>:<ChevronDown size={14}/>}</button>{fileHistoriesOpen.has(f.relativePath)&&(fileHistory[f.relativePath]||[]).map((r,i)=><div className="file-revision" key={r.id}><span>{date(r.capturedAt)} · {bytes(r.sizeBytes)} · {r.sha256.slice(0,10)}…{i===0?' · zuletzt erkannt':''}</span><button className="btn tiny" onClick={()=>void restoreRevision(current.id,r.id)}><Copy size={13}/> Als Kopie herstellen</button></div>)}</div></div> ):<div className="empty small-empty">Noch keine Dateien vorhanden. Ziehe STL-, 3MF- oder andere Dateien direkt hierher.</div>)}
        <p className="muted" style={{marginTop:12}}>Externe Änderungen werden beim 15-Sekunden-Abgleich als neue Dateistände gesichert, sofern 3db den früheren Stand bereits erfasst hatte. Kein permanentes Backup jedes Speichervorgangs.</p>
       </section>),
         info: (<section className="panel"><h2>Projektinformationen</h2><div className="info"><span>Status</span><span className={'status '+current.status}>{statusNames[current.status]}</span></div><div className="info"><span>Ordner</span><code>{current.slug}</code></div><div className="info"><span>Erstellt</span><strong>{date(current.createdAt)}</strong></div><div className="info"><span>Geändert</span><strong>{date(current.updatedAt)}</strong></div><h3>Tags</h3><div className="tags">{current.tags.length?current.tags.map(t=><span className="tag" key={t}>{t}</span>):<span className="muted">Keine Tags</span>}</div><div className="separator"/><button className="btn" onClick={()=>void action('update_project',{id:current.id,input:{name:current.name,description:current.description,status:current.status,tags:current.tags},archived:!current.archived},current.archived?'Projekt wiederhergestellt.':'Projekt archiviert.')}><Archive size={15}/>{current.archived?'Wiederherstellen':'Projekt archivieren'}</button><p className="muted" style={{marginTop:12}}>Archivieren löscht keine Dateien.</p></section>)
@@ -477,8 +577,31 @@ function App(){
       <div className="stats">{([{key:'all',title:'Alle Projekte',value:counts.all},{key:'working',title:'In Arbeit',value:counts.working},{key:'finished',title:'Fertig',value:counts.finished},{key:'idea',title:'In Planung',value:counts.idea}]).map(s=><button key={s.key} onClick={()=>setDashboardFilter(dashboardFilter===s.key?'all':s.key)} className={'stat '+(dashboardFilter===s.key?'selected':'')}><span>{s.title}</span><strong>{s.value}</strong><small>{dashboardFilter===s.key?'✓ Filter aktiv':'Zum Filtern anklicken'}</small></button>)}</div>
       <section className="panel"><div className="panel-heading"><div><h2>{dashboardFilter==='all'?'Deine Projekte':statusNames[dashboardFilter as Status]}</h2><p>{dashboard.length} Projekte angezeigt</p></div><button className="btn" onClick={()=>{setPage('projects');setDashboardFilter('all')}}>Projektbibliothek →</button></div>{dashboard.length?<div className="project-grid">{dashboard.map(card)}</div>:<div className="empty">Hier sind noch keine Projekte. Erstelle dein erstes Projekt!</div>}</section>
     </>:page==='projects'?<><div className="top"><div><h1>Projektbibliothek</h1><p>Durchsuche und organisiere deine Projekte.</p></div><button className="btn primary" onClick={()=>{setForm({...defaultInput});setFormTagsText('');setModal('new')}}><Plus size={16}/> Neues Projekt</button></div>
-      <div className="filters"><div className="search"><Search size={17}/><input placeholder="Projekte und Tags suchen…" value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">Alle Status</option>{Object.entries(statusNames).map(([key,val])=><option value={key} key={key}>{val}</option>)}</select><select aria-label="Vollständigkeit filtern" value={completenessFilter} onChange={e=>setCompletenessFilter(e.target.value)}><option value="all">Alle Vollständigkeiten</option><option value="complete">Vollständig</option><option value="incomplete">Unvollständig</option></select><select aria-label="Kategorie filtern" value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)}><option value="all">Alle Kategorien</option>{[...new Set(Object.values(categories).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'de')).map(x=><option key={x} value={x}>{x}</option>)}</select><label className="check"><input type="checkbox" checked={includeArchived} onChange={e=>setIncludeArchived(e.target.checked)}/> Archivierte</label></div>
-      <div className="muted count">{visible.length} Projekte</div>{visible.length?<div className="project-grid">{visible.map(card)}</div>:<div className="empty">Keine passenden Projekte gefunden.</div>}
+      <div className="filters"><div className="search"><Search size={17}/><input placeholder="Projekte, Dateien und Tags suchen…" value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">Alle Status</option>{Object.entries(statusNames).map(([key,val])=><option value={key} key={key}>{val}</option>)}</select><select aria-label="Vollständigkeit filtern" value={completenessFilter} onChange={e=>setCompletenessFilter(e.target.value)}><option value="all">Alle Vollständigkeiten</option><option value="complete">Vollständig</option><option value="incomplete">Unvollständig</option></select><select aria-label="Kategorie filtern" value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)}><option value="all">Alle Kategorien</option>{[...new Set(Object.values(categories).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'de')).map(x=><option key={x} value={x}>{x}</option>)}</select><label className="check"><input type="checkbox" checked={includeArchived} onChange={e=>setIncludeArchived(e.target.checked)}/> Archivierte</label></div>
+      <div className="filters">
+        <select aria-label="Dateityp filtern" value={fileType} onChange={e=>setFileType(e.target.value as FileFilter)}>
+          <option value="all">Alle Dateitypen</option>{fileTypes.map(type=><option key={type} value={type}>{type.toUpperCase()}</option>)}
+          <option value="missing3mf">3MF fehlt</option>
+        </select>
+        <label className="check"><input type="checkbox" checked={recentOnly} onChange={e=>setRecentOnly(e.target.checked)}/> Letzte 7 Tage</label>
+        <select aria-label="Filteransicht" value={activeFilter} onChange={e=>selectSavedFilter(e.target.value)}>
+          <option value="">Filteransicht wählen</option>
+          {builtInFilters.map((entry,i)=><option key={entry.name} value={'built:'+i}>{entry.name}</option>)}
+          {savedFilters.map((entry,i)=><option key={entry.name} value={'saved:'+i}>{entry.name}</option>)}
+        </select>
+        <button className="btn" onClick={saveSearchFilter}>Filter speichern</button>
+        {activeFilter.startsWith('saved:')&&<button className="btn" onClick={removeSearchFilter}>Gespeicherten Filter entfernen</button>}
+        <button className="btn" disabled={indexBusy} onClick={()=>setIndexRevision(old=>old+1)}>Dateisuche aktualisieren</button>
+      </div>
+      {indexBusy&&<p role="status">Projektdateien werden erfasst …</p>}
+      <div className="muted count">{visible.length} Projekte</div>
+      {(query||!['all','missing3mf'].includes(fileType))&&visible.some(project=>matches.get(project.id)?.length)&&
+        <section className="panel file-search-results"><h2>Dateitreffer</h2><ul>
+          {visible.flatMap(project=>(matches.get(project.id)??[]).map(file=><li key={project.id+':'+file.relativePath}>
+            <button className="btn tiny" onClick={()=>{setFileMatch({projectId:project.id,path:file.relativePath});setChosen(project.id);}}>
+              {project.name} · {file.relativePath}
+            </button></li>))}
+        </ul></section>}{visible.length?<div className="project-grid">{visible.map(card)}</div>:<div className="empty">Keine passenden Projekte gefunden.</div>}
     </>:page==='import'?<><div className="top"><div><h1>Projekt importieren</h1><p>Vorhandene Projektordner sicher als Kopie übernehmen.</p></div><button className="btn primary" disabled={importBusy} onClick={()=>void pickImportFolder()}><FolderOpen size={16}/> Quellordner auswählen</button></div>
       <section className="panel"><h2>1. Quelle analysieren</h2><p>3db liest den ausgewählten Ordner rekursiv aus. Symbolische Links werden übersprungen.</p><div className="path">{importSource||'Noch kein Quellordner ausgewählt'}</div>{importBusy&&<p>Prüfung läuft…</p>}
       {importPreview&&<><div className="import-stats"><span><strong>{importPreview.entries.length}</strong> Dateien</span><span><strong>{bytes(importPreview.totalSizeBytes)}</strong> Gesamtgröße</span><span><strong>{importPreview.skippedLinks}</strong> übersprungene Verknüpfungen</span></div>
@@ -520,11 +643,16 @@ function App(){
       </>}
 {settingsTab==='Vorschaubilder'&&<><section className="panel settings"><h2>Vorschaubilder</h2>
       <p>Erzeugt Standbilder für die Projektkacheln und speichert sie als PNG in der Projektbibliothek. Nach Modelländerungen kannst du die Bilder erneut vorrendern.</p>
-      <button className="btn" disabled={renderingPreviews||!projects.length} onClick={()=>void generatePreviews()}>Vorschauen vorrendern</button>
+      <button className="btn" disabled={renderingPreviews||backupBusy||!projects.length} onClick={()=>void generatePreviews()}>Vorschauen vorrendern</button>
       {previewProgress&&<p role="status">{renderingPreviews?"":"Letzter Durchlauf: "}{previewProgress}</p>}</section>
 </>}
-{settingsTab==='Projektbibliothek'&&<><section className="panel settings"><h2>Projektablage</h2><p>3db verwendet einen verwalteten Hauptordner.</p><div className="path">{libraryPath||'Wird beim Start ermittelt'}</div><button className="btn" onClick={()=>void chooseLibrary()}>Bibliothek wechseln</button>
-      <button className="btn" disabled={renderingPreviews||movingLibrary} onClick={()=>void chooseLibrary(true)}>Bestehende Bibliothek umziehen</button>
+{settingsTab==='Projektbibliothek'&&<>
+<LibraryBackupSettings busy={backupBusy||movingLibrary||renderingPreviews} onBusy={setBackupBusy}/>
+<section className="panel settings"><h2>Bambu Studio</h2>
+  {bambuPath&&<p className="path">{bambuPath}</p>}
+  <button className="btn" onClick={()=>void chooseBambu().catch(error=>setError(String(error)))}>Bambu Studio auswählen</button>
+</section><section className="panel settings"><h2>Projektablage</h2><p>3db verwendet einen verwalteten Hauptordner.</p><div className="path">{libraryPath||'Wird beim Start ermittelt'}</div><button className="btn" onClick={()=>void chooseLibrary()}>Bibliothek wechseln</button>
+      <button className="btn" disabled={renderingPreviews||movingLibrary||backupBusy} onClick={()=>void chooseLibrary(true)}>Bestehende Bibliothek umziehen</button>
       <p className="muted">Der Umzug übernimmt Projekte, Datenbank, Versionen und Vorschaubilder in einen leeren Ordner. Der bisherige Ordner bleibt als Rückfallkopie erhalten.</p>
       <p className="muted">Wähle einen leeren Ordner für eine neue Bibliothek oder den Ordner einer bestehenden 3db-Bibliothek. Bestehende Dateien werden dabei nicht verschoben. Der Wechsel gilt ab dem nächsten Programmstart.</p>
       {nextLibrary&&<p role="status">Beim nächsten Start: {nextLibrary}</p>}</section>

@@ -1,7 +1,9 @@
 use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}, time::Duration};
 
 const DB: &str = ".3db/3db.db";
+const BACKUP_CHECKSUM: &str = ".3db/backup-sha256";
 
 fn files(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     let mut directories = Vec::new();
@@ -74,6 +76,14 @@ fn snapshot(source: &Path, staged: &Path) -> Result<(), String> {
 }
 
 pub fn copy_library(source: &Path, target: &Path) -> Result<(), String> {
+    transfer_library(source, target, |_| Ok(()))
+}
+
+fn transfer_library(
+    source: &Path,
+    target: &Path,
+    prepare: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     use std::sync::Mutex;
     static TRANSFER: Mutex<()> = Mutex::new(());
     let _transfer = TRANSFER.try_lock().map_err(|_| "Eine Übernahme läuft bereits.")?;
@@ -87,7 +97,7 @@ pub fn copy_library(source: &Path, target: &Path) -> Result<(), String> {
     }
     let stage = target.with_file_name(format!(".3db-umzug-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e| format!("Temporärer Ordner neben dem Ziel konnte nicht erstellt werden: {e}"))?;
-    let result = snapshot(&source, &stage).and_then(|_| {
+    let result = snapshot(&source, &stage).and_then(|_| prepare(&stage)).and_then(|_| {
         fs::remove_dir(&target).map_err(|e| format!("Der Zielordner muss leer bleiben: {e}"))?;
         if let Err(error) = fs::rename(&stage, &target) {
             let _ = fs::create_dir(&target);
@@ -102,6 +112,94 @@ pub fn copy_library(source: &Path, target: &Path) -> Result<(), String> {
         };
     }
     Ok(())
+}
+
+fn backup_digest(root: &Path) -> Result<String, String> {
+    let (directories, entries) = files(root)?;
+    let mut digest = Sha256::new();
+    for path in directories {
+        digest.update(b"D");
+        digest.update(path.to_str().ok_or("Ungültiger Ordnername")?.as_bytes());
+        digest.update([0]);
+    }
+    for path in entries.into_iter().filter(|path| path != Path::new(BACKUP_CHECKSUM))
+        .chain(std::iter::once(PathBuf::from(DB))) {
+        digest.update(b"F");
+        digest.update(path.to_str().ok_or("Ungültiger Dateiname")?.as_bytes());
+        digest.update([0]);
+        digest.update(super::hash_file(&root.join(path))?.as_bytes());
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+fn make_backup(source: &Path, target: &Path) -> Result<(), String> {
+    transfer_library(source, target, |stage| {
+        let checksum = backup_digest(stage)?;
+        super::library_preferences::write_atomic(&stage.join(BACKUP_CHECKSUM), checksum.as_bytes())
+    })
+}
+
+fn check_backup(root: &Path) -> Result<(), String> {
+    let marker = root.join(BACKUP_CHECKSUM);
+    if marker.canonicalize().map_err(|_| "Keine 3db-Sicherung mit Prüfsumme gefunden")? != marker
+        || fs::metadata(&marker).map_err(|e| e.to_string())?.len() != 64 {
+        return Err("Ungültige Sicherungsprüfsumme.".into());
+    }
+    for suffix in ["-wal", "-journal"] {
+        if fs::metadata(root.join(format!("{DB}{suffix}"))).is_ok_and(|meta| meta.len() > 0) {
+            return Err("Die Sicherungsdatenbank wurde geöffnet oder verändert.".into());
+        }
+    }
+    let expected = fs::read_to_string(marker).map_err(|e| e.to_string())?;
+    if backup_digest(root)? != expected { return Err("Die Sicherung ist unvollständig oder wurde verändert.".into()); }
+    let db = Connection::open_with_flags(root.join(DB), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let result: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0)).map_err(|e| e.to_string())?;
+    if result != "ok" { return Err(format!("Fehler in der Sicherungsdatenbank: {result}")); }
+    Ok(())
+}
+
+fn independent_destination(path: &str) -> Result<PathBuf, String> {
+    let target = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
+    let default = super::production_root()?;
+    let configured = super::library_preferences::active(default.clone()).ok();
+    for library in [Some(default), configured, Some(super::root()?)] .into_iter().flatten() {
+        let library = library.canonicalize().unwrap_or(library);
+        if target.starts_with(&library) || library.starts_with(&target) {
+            return Err("Wähle einen separaten Zielordner außerhalb der Projektbibliotheken.".into());
+        }
+    }
+    Ok(target)
+}
+
+#[tauri::command]
+pub async fn create_library_backup(target: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        make_backup(&super::root()?, &independent_destination(&target)?)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn verify_library_backup(source: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        check_backup(&Path::new(&source).canonicalize().map_err(|e| e.to_string())?)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn restore_library_backup(source: String, target: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = Path::new(&source).canonicalize().map_err(|e| e.to_string())?;
+        restore_backup(&source, &independent_destination(&target)?)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn restore_backup(source: &Path, target: &Path) -> Result<(), String> {
+    check_backup(source)?;
+    transfer_library(source, target, |stage| {
+        check_backup(source)?;
+        fs::remove_file(stage.join(BACKUP_CHECKSUM)).map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]
@@ -128,6 +226,18 @@ mod tests {
         let dest = Connection::open(target.join(DB)).unwrap();
         assert_eq!(dest.query_row("SELECT slug FROM projects", [], |r| r.get::<_, String>(0)).unwrap(), "test");
         assert!(copy_library(&source, &target).is_err());
+        let backup = parent.join("backup");
+        fs::create_dir(&backup).unwrap();
+        make_backup(&source, &backup).unwrap();
+        let backup = backup.canonicalize().unwrap();
+        check_backup(&backup).unwrap();
+        let restored = parent.join("restored");
+        fs::create_dir(&restored).unwrap();
+        restore_backup(&backup, &restored).unwrap();
+        assert_eq!(fs::read(restored.join(model)).unwrap(), b"model");
+        assert!(!restored.join(BACKUP_CHECKSUM).exists());
+        fs::write(backup.join(model), b"changed").unwrap();
+        assert!(check_backup(&backup).is_err());
         drop((dest, db));
         fs::remove_dir_all(parent).unwrap();
     }
