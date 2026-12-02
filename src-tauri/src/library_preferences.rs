@@ -83,6 +83,7 @@ mod tests {
     fn only_empty_folders_or_existing_libraries_can_be_selected() {
         let folder = std::env::temp_dir().join(format!("3db-choice-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
         assert!(validate_library(&folder).is_ok());
         fs::create_dir(folder.join("Projects")).unwrap();
         assert!(validate_library(&folder).is_err());
