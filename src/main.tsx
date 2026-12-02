@@ -487,16 +487,44 @@ function App(){
     {error&&<div className="alert error"><span>{error}</span><button onClick={()=>setError('')} aria-label="Fehlermeldung schließen"><X size={16}/></button></div>}
     {notice&&<div className="alert notice"><span>{notice}</span><button onClick={()=>setNotice('')} aria-label="Hinweis schließen"><X size={16}/></button></div>}
     {current? <>
-      <div className="top project-detail-header"><div><button className="back" onClick={()=>{setFileMatch(null);setChosen(null)}}><ArrowLeft size={16}/> Zurück zu Projekten</button><h1>{current.name}</h1>{current.description&&<p>{current.description}</p>}
-      <div className="tags"><span className={'status '+current.status}>{statusNames[current.status]}</span>
-      {current.tags.map(tag=><span className="tag" key={tag}>{tag}</span>)}
-      {checkInfo?.items.some(item=>item.required&&!item.completed)&&
-        <button className="btn tiny" onClick={()=>{if(classicDetails) document.getElementById('project-checklist')?.scrollIntoView({block:'nearest'}); else setDetailTab('Details');setCheckOpen(true);}}>
-          {checkInfo.items.filter(item=>item.required&&!item.completed).slice(0,2).map(item=>item.ruleType==='task'?item.label:item.label+' fehlt').join(' · ')}
-          {checkInfo.items.filter(item=>item.required&&!item.completed).length>2?' …':''}
-        </button>}
-      {changes.length>0&&<button className="btn tiny" onClick={()=>{if(classicDetails) document.getElementById('project-file-changes')?.scrollIntoView({block:'nearest'}); else setDetailTab('Versionen');}}>{changes.length} Dateiänderungen</button>}
-      </div></div><div className="buttons"><button className="btn" onClick={()=>startEdit(current)}>Bearbeiten</button><button className="btn primary" disabled={busy} onClick={()=>void action('open_project_folder',{id:current.id})}><FolderOpen size={16}/> Projektordner öffnen</button></div></div>
+      <div className="top project-detail-header">
+        <div className="project-heading-copy">
+          <button className="back" onClick={()=>{setFileMatch(null);setChosen(null)}}><ArrowLeft size={16}/> Zurück zu Projekten</button>
+          <h1>{current.name}</h1>
+          {current.description&&<p>{current.description}</p>}
+          {(current.tags.length>0||changes.length>0)&&<div className="tags">
+            {current.tags.map(tag=><span className="tag" key={tag}>{tag}</span>)}
+            {changes.length>0&&<button className="btn tiny" onClick={()=>{
+              if(classicDetails) document.getElementById('project-file-changes')?.scrollIntoView({block:'nearest'});
+              else setDetailTab('Versionen');
+            }}>{changes.length} Dateiänderungen</button>}
+          </div>}
+        </div>
+        <div className="project-heading-aside">
+          <div className="buttons">
+            <button className="btn" onClick={()=>startEdit(current)}>Bearbeiten</button>
+            <button className="btn primary" disabled={busy} onClick={()=>void action('open_project_folder',{id:current.id})}><FolderOpen size={16}/> Projektordner öffnen</button>
+          </div>
+          {(()=>{
+            const checklist = checkInfo?.summary.projectId===current.id ? checkInfo : null;
+            const summary = checklist?.summary ?? checkSummaries[current.id];
+            const missing = checklist?.items.filter(item=>item.required&&!item.completed) ?? [];
+            const fileLabels = {stl:'STL-Datei fehlt','3mf':'3MF-Datei fehlt',image:'Projektbild fehlt',pdf:'PDF-Dokumentation fehlt'};
+            return <div className="project-status-panel">
+              <div className="project-status-line"><span className="muted">Projektstatus</span><span className={'status '+current.status}>{statusNames[current.status]}</span></div>
+              {summary&&summary.total>0&&<>
+                <div className="project-status-line"><span className="muted">Vollständigkeit</span><strong>{summary.done} von {summary.total} erfüllt</strong></div>
+                <progress aria-label="Vollständigkeit der Pflichtpunkte" max={summary.total} value={summary.done}/>
+              </>}
+              {missing.length>0&&<button type="button" className="project-pending" onClick={()=>{
+                if(classicDetails) document.getElementById('project-checklist')?.scrollIntoView({block:'nearest'});
+                else setDetailTab('Details');
+                setCheckOpen(true);
+              }}>{missing.slice(0,2).map(item=>item.ruleType==='task'?item.label:fileLabels[item.ruleType]).join(' · ')}{missing.length>2?' …':''}</button>}
+            </div>;
+          })()}
+        </div>
+      </div>
       {(()=>{
        const blocks:Record<PanelId,React.ReactNode>={
         changes: (<section id="project-file-changes" className="panel change-panel"><div className="panel-heading"><div><h2>Dateiänderungen {changes.length>0&&<span className="change-counter">{changes.length}</span>}</h2><p>Automatischer Abgleich alle 15 Sekunden mit dem zuletzt bestätigten Dateistand. Unabhängig von freigegebenen Snapshots.</p></div><div className="buttons"><button className="btn" disabled={scanBusy} onClick={()=>void scanNow()}><RotateCw size={15}/> Prüfen</button><button className="btn" disabled={scanBusy||changes.length===0} onClick={()=>void acknowledge()}>Änderungen als geprüft markieren</button></div></div>{changes.length?changes.map(c=><div className="file-row" key={c.relativePath}><div className="file-meta"><File size={16}/><div><strong>{c.relativePath}</strong><small>{c.kind==='added'?'Neu hinzugefügt':c.kind==='modified'?'Inhalt verändert':'Datei fehlt'}</small></div></div><span className={'file-change '+c.kind}>{c.kind==='added'?'Neu':c.kind==='modified'?'Geändert':'Fehlt'}</span></div>):<div className="muted">Keine unbestätigten Dateiänderungen.</div>}</section>),
@@ -534,8 +562,18 @@ function App(){
       </section>),
         variants: (<section className="panel variant-panel">
        <div className="panel-heading"><div><h2>Projektvarianten ({variantInfo.variants.length})</h2></div></div>
-       <details className="project-inline-form" key={editVariant ?? "new-variant"} open={!!editVariant}><summary>{editVariant?"Variante bearbeiten":"Neue Variante"}</summary><div className="variant-form"><label>Variantenname<input maxLength={80} value={variantName} onChange={e=>setVariantName(e.target.value)} placeholder="z. B. Einfarbig"/></label><label>Beschreibung (optional)<input maxLength={1000} value={variantDesc} onChange={e=>setVariantDesc(e.target.value)} placeholder="z. B. Für PLA"/></label><button className="btn primary" disabled={variantBusy||!variantName.trim()} onClick={()=>void saveVariant()}>{editVariant?'Änderungen speichern':'＋ Variante anlegen'}</button>{editVariant&&<button className="btn" onClick={()=>{setEditVariant(null);setVariantName('');setVariantDesc('')}}>Abbrechen</button>}</div>
-       </details>{variantInfo.variants.length?<div className="variant-grid">{variantInfo.variants.map(v=><div className="variant-card" key={v.id}><div className="variant-card-head"><strong>{v.name}</strong><span className="muted">{variantInfo.links.filter(l=>l.variantId===v.id).length} Dateien</span></div><p>{v.description||'Keine zusätzliche Beschreibung'}</p><div className="buttons"><button className="btn tiny" disabled={variantBusy} onClick={()=>{setEditVariant(v.id);setVariantName(v.name);setVariantDesc(v.description)}}>Bearbeiten</button><button className="btn tiny" disabled={variantBusy} onClick={()=>void removeVariant(current.id,v.id,v.name)}>Löschen</button></div></div>)}</div>:<p className="muted">Noch keine Varianten vorhanden. Erstelle die erste Variante, um Dateien zuzuordnen.</p>}
+       <details className="project-form-disclosure" key={editVariant ?? "new-variant"} open={!!editVariant}>
+         <summary className="project-section-toggle"><span className="project-disclosure-icon" aria-hidden="true">›</span>{editVariant?"Variante bearbeiten":"Neue Variante"}</summary>
+         <form className="project-editor" onSubmit={event=>{event.preventDefault();if(!variantBusy&&variantName.trim())void saveVariant();}}>
+           <label>Variantenname<input required maxLength={80} value={variantName} onChange={event=>setVariantName(event.target.value)} placeholder="z. B. Einfarbig"/></label>
+           <label>Beschreibung (optional)<input maxLength={1000} value={variantDesc} onChange={event=>setVariantDesc(event.target.value)} placeholder="z. B. Für PLA"/></label>
+           <div className="project-editor-actions">
+             {editVariant&&<button className="btn" type="button" onClick={()=>{setEditVariant(null);setVariantName('');setVariantDesc('')}}>Abbrechen</button>}
+             <button className="btn primary" type="submit" disabled={variantBusy||!variantName.trim()}>{editVariant?'Änderungen speichern':'Variante anlegen'}</button>
+           </div>
+         </form>
+       </details>
+{variantInfo.variants.length?<div className="variant-grid">{variantInfo.variants.map(v=><div className="variant-card" key={v.id}><div className="variant-card-head"><strong>{v.name}</strong><span className="muted">{variantInfo.links.filter(l=>l.variantId===v.id).length} Dateien</span></div><p>{v.description||'Keine zusätzliche Beschreibung'}</p><div className="buttons"><button className="btn tiny" disabled={variantBusy} onClick={()=>{setEditVariant(v.id);setVariantName(v.name);setVariantDesc(v.description)}}>Bearbeiten</button><button className="btn tiny" disabled={variantBusy} onClick={()=>void removeVariant(current.id,v.id,v.name)}>Löschen</button></div></div>)}</div>:<p className="muted">Noch keine Varianten vorhanden. Erstelle die erste Variante, um Dateien zuzuordnen.</p>}
        <p className="form-note">Dateizuordnung erfolgt direkt unten in der Dateiliste. Dateien ohne explizite Zuordnung gelten als gemeinsam und bleiben für alle Varianten verfügbar.</p>
       <ProjectPrintHistory key={current.id} id={current.id} variants={variantInfo.variants}/>
 </section>),
@@ -604,8 +642,8 @@ function App(){
           <button className="btn" onClick={()=>void action('update_project',{id:current.id,input:{name:current.name,description:current.description,status:current.status,tags:current.tags},archived:!current.archived},current.archived?'Projekt wiederhergestellt.':'Projekt archiviert.')}><Archive size={15}/>{current.archived?'Wiederherstellen':'Projekt archivieren'}</button>
         </section>)       };
        if (!classicDetails) return <>
-         <nav className="settings-tabs" aria-label="Projektbereiche">
-           {detailTabs.map(tab=><button className="btn" type="button" key={tab} aria-pressed={detailTab===tab}
+         <nav className="project-area-tabs" aria-label="Projektbereiche">
+           {detailTabs.map(tab=><button type="button" key={tab} aria-pressed={detailTab===tab}
              onClick={()=>setDetailTab(tab)}>{tab}</button>)}
          </nav>
          {detailTab==='Dateien'&&blocks.files}

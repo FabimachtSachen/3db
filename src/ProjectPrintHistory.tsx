@@ -40,10 +40,13 @@ export default function ProjectPrintHistory({id, variants}: {id: string; variant
     } finally {setBusy(false);}
   }
 
-  return <section className="project-preview-settings">
-    <button className="btn" aria-expanded={opened} disabled={busy} onClick={() => setOpened(!opened)}>Druckhistorie</button>
+  return <section className="project-print-history">
+    <button type="button" className="project-section-toggle" aria-expanded={opened} disabled={busy}
+      onClick={() => setOpened(!opened)}>
+      <span className="project-disclosure-icon" aria-hidden="true">›</span> Druckhistorie
+    </button>
     {opened && <>
-      <form className="project-tool-form" onSubmit={event => {event.preventDefault(); void save();}}>
+      <form className="project-editor project-editor-print" onSubmit={event => {event.preventDefault(); void save();}}>
         <label>Variante <select value={variantId} onChange={e => setVariantId(e.target.value)}>
           <option value="">Allgemein</option>
           {variants.map(variant => <option key={variant.id} value={variant.id}>{variant.name}</option>)}
@@ -53,8 +56,10 @@ export default function ProjectPrintHistory({id, variants}: {id: string; variant
         <label>Ergebnis <select value={outcome} onChange={e => setOutcome(e.target.value as Outcome)}>
           {Object.entries(outcomes).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
         </select></label>
-        <label>Notizen <textarea value={notes} maxLength={2000} onChange={e => setNotes(e.target.value)} /></label>
-        <button className="btn primary" disabled={loading || busy || !material.trim()}>Druck eintragen</button>
+        <label className="project-editor-wide">Notizen <textarea rows={2} value={notes} maxLength={2000} onChange={e => setNotes(e.target.value)} /></label>
+        <div className="project-editor-actions">
+          <button type="submit" className="btn primary" disabled={loading || busy || !material.trim()}>Druck eintragen</button>
+        </div>
       </form>
       {error && <p role="alert">{error}</p>}
       {entries.length ? <ul>{entries.map(entry => <li key={entry.id}>
