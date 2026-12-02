@@ -13,6 +13,14 @@ shown when the card appears and interactive rotation still loads the model on
 hover. Run the batch again after changing a model to refresh the image. Preview
 images are stored outside the managed project files and their version history.
 
+The **Projektdateien** panel can select a specific **Vorschaudatei für die
+Projektkachel** or fall back to the automatic 3MF → STL → OBJ order. A manual
+selection is saved with the library and is used for both the standstill image
+and interactive rotation. If the file is missing, choose a replacement or
+return to automatic selection. **Vorschau aktualisieren** renders only the
+current project. The settings tabs are **Darstellung**, **Vorschaubilder**,
+**Projektbibliothek** and **Diagnose**.
+
 Use **Einstellungen → Projektablage → Bibliotheksordner wählen** to choose an
 empty directory or an existing library. The choice takes effect after restart.
 To take the current library with you, choose **Bestehende Bibliothek umziehen**

@@ -3,16 +3,23 @@ import type {PreviewSource} from './modelGeometry';
 
 export async function loadProjectModel(id: string, cancelled = () => false, preferred?: string) {
   const {parseModel} = await import('./modelGeometry');
-  const candidates = await invoke<string[]>('list_model_preview_candidates', {id});
+  const [selection, candidates] = await Promise.all([
+    invoke<string | null>('get_project_preview_selection', {id}),
+    invoke<string[]>('list_model_preview_candidates', {id}),
+  ]);
+  if (selection && !candidates.includes(selection)) {
+    throw Error('Die gewählte Vorschaudatei fehlt. Wähle eine andere Datei oder die automatische Auswahl.');
+  }
   const paths = preferred && candidates.includes(preferred)
     ? [preferred, ...candidates.filter(path => path !== preferred)] : candidates;
-  for (const relativePath of paths) {
+  for (const relativePath of selection ? [selection] : paths) {
     if (cancelled()) return;
     try {
       const source = await invoke<PreviewSource>('read_model_preview', {id, relativePath});
       if (cancelled()) return;
-      return {model: parseModel(source), relativePath};
+      return {model: parseModel(source), relativePath, selection};
     } catch (error) {
+      if (selection) throw error;
       console.debug('Project preview candidate skipped', error);
     }
   }
@@ -42,7 +49,7 @@ export async function prerenderProject(id: string) {
     });
     if (!dataUrl.startsWith('data:image/png;base64,')) throw Error('Vorschaubild konnte nicht erzeugt werden');
     const image = Array.from(atob(dataUrl.slice('data:image/png;base64,'.length)), char => char.charCodeAt(0));
-    await invoke('save_project_thumbnail', {id, image});
+    await invoke('save_project_thumbnail', {id, image, selection: source.selection});
     return true;
   } finally {
     window.clearTimeout(timeout);

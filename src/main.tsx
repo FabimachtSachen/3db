@@ -6,6 +6,7 @@ import {getCurrentWebview} from '@tauri-apps/api/webview';
 import {FolderOpen, LayoutDashboard, Library, Settings, Plus, Search, File, ExternalLink, Archive, ArrowLeft, Moon, Sun, Tag, X, RotateCw, GitBranch, Save, ChevronDown, ChevronUp, Upload, History, Copy, FolderInput} from 'lucide-react';
 import './style.css';
 import ProjectModelCover from './ProjectModelCover';
+import ProjectPreviewSettings from './ProjectPreviewSettings';
 import {prerenderProject} from './projectThumbnails';
 const ModelPreview = lazy(() => import('./ModelPreview'));
 
@@ -73,8 +74,18 @@ function App(){
  useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)');const fn=(e:MediaQueryListEvent)=>setSystemDark(e.matches);media.addEventListener('change',fn);return()=>media.removeEventListener('change',fn)},[]);
  useEffect(()=>{localStorage.setItem('pv.preview',String(showPreviews))},[showPreviews]);
  useEffect(()=>{localStorage.setItem('pv.theme',theme)},[theme]);
+ const settingsTabs = ['Darstellung', 'Vorschaubilder', 'Projektbibliothek', 'Diagnose'] as const;
+ const [settingsTab, setSettingsTab] = useState<(typeof settingsTabs)[number]>('Darstellung');
+ const [previewRevision, setPreviewRevision] = useState<Record<string, number>>({});
+ function refreshProjectCover(id: string) {
+   setPreviewRevision(old => ({...old, [id]: (old[id] ?? 0) + 1}));
+ }
  const [previewProgress, setPreviewProgress] = useState('');
  const [renderingPreviews, setRenderingPreviews] = useState(false);
+ const previewLogKey = libraryPath ? '3db.preview.lastRun:' + libraryPath : '';
+ useEffect(() => {
+   if (previewLogKey) setPreviewProgress(localStorage.getItem(previewLogKey) || '');
+ }, [previewLogKey]);
  const [nextLibrary, setNextLibrary] = useState('');
  const generatePreviews = async () => {
    if (renderingPreviews) return;
@@ -84,7 +95,7 @@ function App(){
      for (const [index, project] of projects.entries()) {
        setPreviewProgress(`Vorschau ${index + 1} von ${projects.length}: ${project.name}`);
        try {
-         if (await prerenderProject(project.id)) saved++;
+         if (await prerenderProject(project.id)) { saved++; refreshProjectCover(project.id); }
          else skipped++;
        } catch (error) {
          console.warn('Vorschau konnte nicht gespeichert werden', error);
@@ -92,7 +103,9 @@ function App(){
        }
      }
    } finally {
-     setPreviewProgress(`${saved} gespeichert, ${skipped} ohne darstellbares Modell, ${failed} fehlgeschlagen.`);
+     const summary = `${saved} gespeichert, ${skipped} ohne darstellbares Modell, ${failed} fehlgeschlagen.`;
+     setPreviewProgress(summary);
+     if (previewLogKey) localStorage.setItem(previewLogKey, summary);
      setRenderingPreviews(false);
    }
  };
@@ -359,7 +372,7 @@ function App(){
   catch(e){setError(String(e))}finally{setDetailsBusy(false)}
  };
  const card=(p:Project)=><button className={'project-card '+(!showPreviews?'compact':'')} key={p.id} onClick={()=>{setChosen(p.id);setPage('projects');setNotice('')}}>
-   {showPreviews&&<ProjectModelCover key={p.updatedAt+":"+p.fileCount} projectId={p.id}><span className="cover-symbol">{p.status==='finished'?'◈':p.status==='working'?'⬡':'◇'}</span><span className="cover-type">{p.fileCount} Dateien</span></ProjectModelCover>}
+   {showPreviews&&<ProjectModelCover key={p.updatedAt+":"+p.fileCount+":"+(previewRevision[p.id]??0)} projectId={p.id}><span className="cover-symbol">{p.status==='finished'?'◈':p.status==='working'?'⬡':'◇'}</span><span className="cover-type">{p.fileCount} Dateien</span></ProjectModelCover>}
    <div className="card-content"><div className="card-title">{p.name}</div>{!showPreviews&&<p className="description">{p.description||'Keine Beschreibung'}</p>}
    <div className="card-bottom">{checkSummaries[p.id]&&<span className={"tag completeness-tag "+(checkSummaries[p.id].complete?"complete":"incomplete")}>{checkSummaries[p.id].percent}% vollständig</span>}{categories[p.id]&&<span className="tag">{categories[p.id]}</span>}<span className={'status '+p.status}>{statusNames[p.status]}</span><span className="muted">{date(p.updatedAt)}</span></div>
    <div className="tags">{p.tags.slice(0,3).map(t=><span className="tag" key={t}>{t}</span>)}{!showPreviews&&<span className="muted">{p.fileCount} Dateien</span>}</div></div></button>;
@@ -445,7 +458,7 @@ function App(){
           </>}
         </>}
       </section>),
-        files: (<section className="panel"><h2>Projektdateien</h2><p>STL, 3MF, Bilder und CAD-Dateien direkt aus dem Windows-Explorer in 3db ziehen. Bei gleichem Namen wird der ältere Inhalt VOR dem Ersetzen gesichert.</p>
+        files: (<section className="panel"><h2>Projektdateien</h2><ProjectPreviewSettings key={current.id} id={current.id} fileRevision={JSON.stringify(files.map(file=>[file.relativePath,file.sizeBytes]))} busy={renderingPreviews} onUpdate={()=>refreshProjectCover(current.id)}/><p>STL, 3MF, Bilder und CAD-Dateien direkt aus dem Windows-Explorer in 3db ziehen. Bei gleichem Namen wird der ältere Inhalt VOR dem Ersetzen gesichert.</p>
        <div className={'dropzone '+(dragOver?'over':'')} aria-label="Dateien aus dem Explorer hier ablegen"><Upload size={22}/><strong>{dropBusy?'Dateien werden importiert…':dragOver?'Dateien hier ablegen':'Dateien hierher ziehen'}</strong><small>Dateien werden automatisch in Models, Printfiles, Images, Documents oder Other eingeordnet. Originale bleiben erhalten.</small></div>
        <div className="buttons space"><button className="btn" onClick={()=>void scanNow()}><RotateCw size={15}/> Aktualisieren</button><button className="btn" aria-expanded={fileAreaOpen} onClick={()=>setFileAreaOpen(v=>!v)}>{fileAreaOpen?<ChevronUp size={15}/>:<ChevronDown size={15}/>} {fileAreaOpen?"Dateiliste einklappen":"Dateiliste aufklappen"}</button>{fileAreaOpen&&files.length>0&&<button className="btn" onClick={()=>setFileHistoriesOpen(s=>s.size===files.length?new Set():new Set(files.map(f=>f.relativePath)))}>{fileHistoriesOpen.size===files.length?"Alle Historien einklappen":"Alle Historien aufklappen"}</button>}</div>
        {modelPreview?.projectId===current.id&&<Suspense fallback={<p role="status">Lade 3D-Vorschau …</p>}><ModelPreview key={modelPreview.projectId+':'+modelPreview.relativePath} projectId={modelPreview.projectId} relativePath={modelPreview.relativePath} onClose={()=>setModelPreview(null)}/></Suspense>}
@@ -482,8 +495,10 @@ function App(){
       <div className="buttons end"><button className="btn primary" disabled={importBusy||importPreview.conflicts.length>0||!importData.name.trim()} onClick={()=>void commitImport()}><FolderInput size={16}/> Projekt als Kopie importieren</button></div></>}
       </section>
     </>:<><div className="top"><div><h1>Einstellungen</h1><p>Persönliche Darstellung und Projektablage.</p></div></div>
-      <section className="panel settings"><h2>Darstellung</h2><label className="setting"><span><strong>Projektvorschaubilder anzeigen</strong><small>Ohne Bilder erscheinen kompaktere Karten.</small></span><input type="checkbox" checked={showPreviews} onChange={e=>setShowPreviews(e.target.checked)}/></label><label className="setting"><span><strong>Farbschema</strong><small>Systemmodus folgt der Windows-Einstellung.</small></span><select value={theme} onChange={e=>setTheme(e.target.value as typeof theme)}><option value="system">System</option><option value="dark">Dunkel</option><option value="light">Hell</option></select></label></section><section className="panel settings"><h2>Pflichtdateien für alle Projekte</h2><p>Diese Regeln gelten global für die Vollständigkeitsprüfung. Bestehende Projekte übernehmen Änderungen sofort; individuelle Aufgaben bleiben erhalten.</p>{globalRequirements.map(r=><label className="setting" key={r.kind}><span><strong>{({stl:'STL-Datei', '3mf':'3MF-Datei',image:'Projektbild',pdf:'PDF-Dokumentation'} as Record<string,string>)[r.kind]||r.kind}</strong><small>{r.required?'Wird für 100 % Vollständigkeit benötigt':'Optional, beeinflusst die Prozentzahl nicht'}</small></span><input type="checkbox" disabled={requirementsBusy} checked={r.required} onChange={e=>void changeRequirement(r.kind,e.target.checked)}/></label>)}</section>
-      <section className="panel settings layout-settings"><h2>Projektübersicht gestalten</h2><p>Ziehe die Kacheln am Griff an ihre Wunschposition. In der zweispaltigen Ansicht kannst du sie direkt zwischen beiden Spalten verschieben. Keine Leerzeilen zwischen unterschiedlich hohen Kacheln.</p>
+      <nav className="settings-tabs" aria-label="Einstellungsbereiche">
+        {settingsTabs.map(tab => <button key={tab} type="button" className="btn" aria-pressed={settingsTab===tab} onClick={()=>setSettingsTab(tab)}>{tab}</button>)}
+      </nav>
+{settingsTab==='Darstellung'&&<><section className="panel settings"><h2>Darstellung</h2><label className="setting"><span><strong>Projektvorschaubilder anzeigen</strong><small>Ohne Bilder erscheinen kompaktere Karten.</small></span><input type="checkbox" checked={showPreviews} onChange={e=>setShowPreviews(e.target.checked)}/></label><label className="setting"><span><strong>Farbschema</strong><small>Systemmodus folgt der Windows-Einstellung.</small></span><select value={theme} onChange={e=>setTheme(e.target.value as typeof theme)}><option value="system">System</option><option value="dark">Dunkel</option><option value="light">Hell</option></select></label></section><section className="panel settings layout-settings"><h2>Projektübersicht gestalten</h2><p>Ziehe die Kacheln am Griff an ihre Wunschposition. In der zweispaltigen Ansicht kannst du sie direkt zwischen beiden Spalten verschieben. Keine Leerzeilen zwischen unterschiedlich hohen Kacheln.</p>
        <div className="setting"><strong>Ansicht</strong><select aria-label="Spaltenanzahl" value={layoutColumns} onChange={e=>setLayoutColumns(Number(e.target.value) as 1|2)}><option value={1}>Eine Spalte</option><option value={2}>Zwei Spalten</option></select></div>
        <div className={"layout-board "+(layoutColumns===1?"single":"double")}>
         {([1,2] as const).filter(c=>layoutColumns===2||c===1).map(column=><div className={'layout-drop-column '+(dragTarget==='column'+column?'drop-active':'')} key={column} data-layout-column={column}>
@@ -502,15 +517,20 @@ function App(){
        </div>
        <button className="btn" style={{marginTop:12}} onClick={()=>{setPanels(defaultPanels);setLayoutColumns(2)}}>Standardlayout wiederherstellen</button>
       </section>
-      <section className="panel settings"><h2>Audit-Protokoll</h2><p>Lokale Diagnose für 3db. Erfasst Zeitstempel, Funktionsnamen und Erfolg oder Fehler – keine Dateinamen, Projektnamen oder Inhalte. Prüfe die Datei vor dem Weitergeben.</p><button className="btn" onClick={()=>void invoke('open_diagnostic_folder').catch(e=>setError(String(e)))}>📁 Log-Ordner im Explorer öffnen</button><p className="muted">Pfad: %LOCALAPPDATA%\3db\logs\3db-audit.log. Bei Bedarf ältere Datei 3db-audit.log.old beilegen.</p></section><section className="panel settings"><h2>Projektablage</h2><p>3db verwendet einen verwalteten Hauptordner.</p><div className="path">{libraryPath||'Wird beim Start ermittelt'}</div><button className="btn" onClick={()=>void chooseLibrary()}>Bibliotheksordner wählen</button>
+      </>}
+{settingsTab==='Vorschaubilder'&&<><section className="panel settings"><h2>Vorschaubilder</h2>
+      <p>Erzeugt Standbilder für die Projektkacheln und speichert sie als PNG in der Projektbibliothek. Nach Modelländerungen kannst du die Bilder erneut vorrendern.</p>
+      <button className="btn" disabled={renderingPreviews||!projects.length} onClick={()=>void generatePreviews()}>Vorschauen vorrendern</button>
+      {previewProgress&&<p role="status">{renderingPreviews?"":"Letzter Durchlauf: "}{previewProgress}</p>}</section>
+</>}
+{settingsTab==='Projektbibliothek'&&<><section className="panel settings"><h2>Projektablage</h2><p>3db verwendet einen verwalteten Hauptordner.</p><div className="path">{libraryPath||'Wird beim Start ermittelt'}</div><button className="btn" onClick={()=>void chooseLibrary()}>Bibliothek wechseln</button>
       <button className="btn" disabled={renderingPreviews||movingLibrary} onClick={()=>void chooseLibrary(true)}>Bestehende Bibliothek umziehen</button>
       <p className="muted">Der Umzug übernimmt Projekte, Datenbank, Versionen und Vorschaubilder in einen leeren Ordner. Der bisherige Ordner bleibt als Rückfallkopie erhalten.</p>
       <p className="muted">Wähle einen leeren Ordner für eine neue Bibliothek oder den Ordner einer bestehenden 3db-Bibliothek. Bestehende Dateien werden dabei nicht verschoben. Der Wechsel gilt ab dem nächsten Programmstart.</p>
       {nextLibrary&&<p role="status">Beim nächsten Start: {nextLibrary}</p>}</section>
-      <section className="panel settings"><h2>Vorschaubilder</h2>
-      <p>Erzeugt Standbilder für die Projektkacheln und speichert sie als PNG in der Projektbibliothek. Nach Modelländerungen kannst du die Bilder erneut vorrendern.</p>
-      <button className="btn" disabled={renderingPreviews||!projects.length} onClick={()=>void generatePreviews()}>Vorschauen vorrendern</button>
-      {previewProgress&&<p role="status">{previewProgress}</p>}</section>
+      <section className="panel settings"><h2>Pflichtdateien für alle Projekte</h2><p>Diese Regeln gelten global für die Vollständigkeitsprüfung. Bestehende Projekte übernehmen Änderungen sofort; individuelle Aufgaben bleiben erhalten.</p>{globalRequirements.map(r=><label className="setting" key={r.kind}><span><strong>{({stl:'STL-Datei', '3mf':'3MF-Datei',image:'Projektbild',pdf:'PDF-Dokumentation'} as Record<string,string>)[r.kind]||r.kind}</strong><small>{r.required?'Wird für 100 % Vollständigkeit benötigt':'Optional, beeinflusst die Prozentzahl nicht'}</small></span><input type="checkbox" disabled={requirementsBusy} checked={r.required} onChange={e=>void changeRequirement(r.kind,e.target.checked)}/></label>)}</section>
+      </>}
+{settingsTab==='Diagnose'&&<><section className="panel settings"><h2>Audit-Protokoll</h2><p>Lokale Diagnose für 3db. Erfasst Zeitstempel, Funktionsnamen und Erfolg oder Fehler – keine Dateinamen, Projektnamen oder Inhalte. Prüfe die Datei vor dem Weitergeben.</p><button className="btn" onClick={()=>void invoke('open_diagnostic_folder').catch(e=>setError(String(e)))}>📁 Log-Ordner im Explorer öffnen</button><p className="muted">Pfad: %LOCALAPPDATA%\3db\logs\3db-audit.log. Bei Bedarf ältere Datei 3db-audit.log.old beilegen.</p></section></>}
     </>}
    </main>
    {(movingLibrary||movedLibrary)&&<div className="backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="Bibliotheksumzug">
