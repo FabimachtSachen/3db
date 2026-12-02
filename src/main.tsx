@@ -5,6 +5,7 @@ import {open} from '@tauri-apps/plugin-dialog';
 import {getCurrentWebview} from '@tauri-apps/api/webview';
 import {FolderOpen, LayoutDashboard, Library, Settings, Plus, Search, File, ExternalLink, Archive, ArrowLeft, Moon, Sun, Tag, X, RotateCw, GitBranch, Save, ChevronDown, ChevronUp, Upload, History, Copy, FolderInput} from 'lucide-react';
 import './style.css';
+import {version as appVersion} from '../package.json';
 import ProjectModelCover from './ProjectModelCover';
 import ProjectPreviewSettings from './ProjectPreviewSettings';
 import ProjectFileTile from './ProjectFileTile';
@@ -482,7 +483,7 @@ function App(){
     <button className={'nav '+(page==='projects'?'active':'')} onClick={()=>{setChosen(null);setPage('projects')}}><Library size={18}/> Projekte</button>
     <button className={'nav '+(page==='import'?'active':'')} onClick={()=>{setChosen(null);setPage('import')}}><FolderInput size={18}/> Projekt importieren</button>
     <button className={'nav bottom '+(page==='settings'?'active':'')} onClick={()=>{setChosen(null);setPage('settings')}}><Settings size={18}/> Einstellungen</button>
-    <span className="version">3db 1.0.0 · First Release</span>
+    <span className="version">3db {appVersion}</span>
    </aside>
    <main className="main">
     {error&&<div className="alert error"><span>{error}</span><button onClick={()=>setError('')} aria-label="Fehlermeldung schließen"><X size={16}/></button></div>}

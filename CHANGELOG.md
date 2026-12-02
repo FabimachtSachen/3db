@@ -2,6 +2,14 @@
 
 Notable changes to 3db are documented here.
 
+## [1.1.0] - Unreleased
+
+- Interactive STL, 3MF and OBJ previews, model dimensions and file tiles with format colors.
+- Project cover selection, mouse-controlled rotation and saved thumbnails.
+- Project detail tabs, file search, saved filters and snapshot comparison.
+- Print history by variant and direct opening in Bambu Studio.
+- Configurable library location, verified library transfer, backups and isolated restore.
+
 ## [1.0.0] - 2026-11-07
 
 ### First Release

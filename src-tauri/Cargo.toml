@@ -1,6 +1,6 @@
 [package]
 name = "three_db"
-version = "1.0.0"
+version = "1.1.0"
 description = "Lokale Projektverwaltung für 3D-Druckprojekte"
 authors = ["3db"]
 edition = "2021"

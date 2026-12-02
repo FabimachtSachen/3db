@@ -1,0 +1,72 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/3d-model-preview
+    paths:
+      - .github/workflows/windows-installer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - run: npm run tauri -- build --ci --bundles nsis -- --locked
+      - name: Validate installer and write SHA-256 checksum
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $dir = 'src-tauri/target/release/bundle/nsis'
+          $file = Get-Item -LiteralPath (Join-Path $dir "3db_${version}_x64-setup.exe")
+          if ($file.VersionInfo.ProductVersion -notin @($version, "$version.0")) {
+            throw "Unexpected installer version: $($file.VersionInfo.ProductVersion)"
+          }
+          $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $dir 'SHA256SUMS.txt') -Value "$digest  $($file.Name)" -Encoding ascii
+      - name: Exercise an in-place upgrade from 1.0.0
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $previous = Join-Path $env:RUNNER_TEMP '3db_1.0.0_x64-setup.exe'
+          Invoke-WebRequest 'https://github.com/FabimachtSachen/3db/releases/download/v1.0.0/3db_1.0.0_x64-setup.exe' -OutFile $previous
+          if ((Get-FileHash -LiteralPath $previous).Hash -ne 'd2f9f112bea505acfd2ad485349afeeee81edac5ad0c90c538e80a7db2bccfbe') {
+            throw 'Unexpected checksum for the published 1.0.0 installer.'
+          }
+          $installDir = Join-Path $env:RUNNER_TEMP '3db-upgrade-fixture'
+          $app = Join-Path $installDir '3db.exe'
+          $run = Start-Process -FilePath $previous -ArgumentList "/S /D=$installDir" -Wait -PassThru -WindowStyle Hidden
+          if ($run.ExitCode -ne 0 -or (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne '1.0.0') {
+            throw 'Installation of 1.0.0 failed.'
+          }
+          $library = Join-Path ([Environment]::GetFolderPath('MyDocuments')) '3db'
+          New-Item -ItemType Directory -Path $library -Force | Out-Null
+          $marker = Join-Path $library 'upgrade-fixture.txt'
+          Set-Content -LiteralPath $marker -Value 'Preserve this user file.'
+          $installer = (Resolve-Path "src-tauri/target/release/bundle/nsis/3db_${version}_x64-setup.exe").Path
+          $run = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+          if ($run.ExitCode -ne 0 -or (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $version) {
+            throw 'The new installer did not upgrade the existing installation in place.'
+          }
+          if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne 'Preserve this user file.') {
+            throw 'The installer changed the existing library fixture.'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3db-windows-x64-installer
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
+          if-no-files-found: error
