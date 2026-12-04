@@ -4,6 +4,52 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}, io::{Read, BufReader, Write}};
 use sha2::{Digest, Sha256};
 use tauri_plugin_opener::OpenerExt;
+mod model_preview;
+mod library_preferences;
+mod library_transfer;
+mod preview_cache;
+mod project_tools;
+
+// Preview lookup deliberately bypasses database() / setup_root(): no schema, WAL,
+// manifests, history or cached thumbnails are written when loading a preview.
+fn preview_project_dir(id: &str) -> Result<PathBuf, String> {
+    let archive = root()?.canonicalize().map_err(|e| e.to_string())?;
+    let conn = Connection::open_with_flags(archive.join(".3db/3db.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let slug: String = conn.query_row("SELECT slug FROM projects WHERE id=?1", [id], |r| r.get(0))
+        .map_err(|_| "Projekt nicht gefunden")?;
+    if slug.is_empty() || slug.contains(['/', '\\', ':']) || slug == "." || slug == ".." {
+        return Err("Ungültiger Projektordner".into());
+    }
+    let projects = archive.join("Projects").canonicalize().map_err(|e| e.to_string())?;
+    let base = projects.join(slug).canonicalize().map_err(|e| e.to_string())?;
+    if !base.starts_with(&projects) { return Err("Projekt liegt außerhalb der Bibliothek".into()); }
+    Ok(base)
+}
+
+#[tauri::command]
+async fn read_model_preview(id: String, relative_path: String) -> Result<model_preview::PreviewSource, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        model_preview::read(&preview_project_dir(&id)?, &relative_path)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_model_preview_candidates(id: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = preview_project_dir(&id)?;
+        let mut files = walk_files(&base)?;
+        files.retain(|file| matches!(file.extension.as_str(), "stl" | "3mf" | "obj"));
+        files.sort_by(|a, b| {
+            let priority = |file: &ProjectFile| {
+                let format = match file.extension.as_str() { "3mf" => 0, "stl" => 1, _ => 2 };
+                (format, !file.relative_path.starts_with("Models/"))
+            };
+            priority(a).cmp(&priority(b)).then_with(|| a.relative_path.cmp(&b.relative_path))
+        });
+        Ok(files.into_iter().map(|file| file.relative_path).collect())
+    }).await.map_err(|e| e.to_string())?
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,9 +128,16 @@ fn root() -> Result<PathBuf, String> {
         if std::env::var("THREEDB_AUDIT_CONFIRM").as_deref() != Ok("ISOLATED_COPY_ONLY") {
             return Err("Audit-Pfad gesetzt, aber Freigabe fehlt; Start abgebrochen".into());
         }
-        return validate_audit_copy(Path::new(&override_path), &production_root()?);
+        let audit = validate_audit_copy(Path::new(&override_path), &production_root()?)?;
+        if let Ok(active) = library_preferences::active(production_root()?) {
+            let active = active.canonicalize().unwrap_or(active);
+            if audit.starts_with(&active) || active.starts_with(&audit) {
+                return Err("Audit-Pfad überlappt mit der gewählten Projektablage".into());
+            }
+        }
+        return Ok(audit);
     }
-    production_root()
+    library_preferences::active(production_root()?)
 }
 fn setup_root() -> Result<PathBuf, String> {
     let root = root()?;
@@ -184,6 +237,18 @@ fn initialize_database_schema(conn: &mut Connection) -> Result<(), String> {
           UNIQUE(project_id,id)
         );
         CREATE INDEX IF NOT EXISTS idx_variants_project ON variants(project_id);
+        CREATE TABLE IF NOT EXISTS print_entries (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          variant_id TEXT,
+          variant_name TEXT NOT NULL,
+          material TEXT NOT NULL,
+          profile TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK(outcome IN ('success','partial','failed')),
+          notes TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_print_entries_project ON print_entries(project_id,created_at);
         CREATE TABLE IF NOT EXISTS variant_files (
           project_id TEXT NOT NULL,
           variant_id TEXT NOT NULL,
@@ -1369,7 +1434,7 @@ pub fn run(){
   tauri::Builder::default()
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
+    .invoke_handler(tauri::generate_handler![project_tools::project_file_index,project_tools::list_print_entries,project_tools::append_print_entry,project_tools::open_model_in_bambu,library_transfer::create_library_backup,library_transfer::verify_library_backup,library_transfer::restore_library_backup,library_preferences::set_next_library,library_preferences::restart_after_library_transfer,preview_cache::get_project_preview_selection,preview_cache::set_project_preview_selection,preview_cache::read_project_thumbnail,preview_cache::save_project_thumbnail,read_model_preview,model_preview::read_project_tile_image,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
     .run(tauri::generate_context!())
     .expect("3db konnte nicht gestartet werden");
 }
