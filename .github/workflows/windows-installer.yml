@@ -5,8 +5,7 @@ on:
   push:
     branches:
       - feature/3d-model-preview
-    paths:
-      - .github/workflows/windows-installer.yml
+      - release/**
 
 permissions:
   contents: read
@@ -17,6 +16,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # Include the immutable 1.0.0 commit for the upgrade fixture.
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -52,17 +53,25 @@ jobs:
             throw 'Installation of 1.0.0 failed.'
           }
           $library = Join-Path ([Environment]::GetFolderPath('MyDocuments')) '3db'
-          New-Item -ItemType Directory -Path $library -Force | Out-Null
-          $marker = Join-Path $library 'upgrade-fixture.txt'
-          Set-Content -LiteralPath $marker -Value 'Preserve this user file.'
+          $baseline = Join-Path $env:RUNNER_TEMP '3db-upgrade-baseline.json'
+          python scripts/upgrade_fixture.py create $library $baseline
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to create the legacy fixture.' }
           $installer = (Resolve-Path "src-tauri/target/release/bundle/nsis/3db_${version}_x64-setup.exe").Path
           $run = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
           if ($run.ExitCode -ne 0 -or (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $version) {
             throw 'The new installer did not upgrade the existing installation in place.'
           }
-          if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne 'Preserve this user file.') {
-            throw 'The installer changed the existing library fixture.'
-          }
+          python scripts/upgrade_fixture.py verify $library $baseline
+          if ($LASTEXITCODE -ne 0) { throw 'The installer changed the existing library fixture.' }
+          $copy = Join-Path $env:RUNNER_TEMP '3db-library-migration-copy'
+          if (Test-Path -LiteralPath $copy) { throw 'Migration copy already exists.' }
+          Copy-Item -LiteralPath $library -Destination $copy -Recurse
+          $env:THREEDB_AUDIT_ROOT = $copy
+          $env:THREEDB_AUDIT_CONFIRM = 'ISOLATED_COPY_ONLY'
+          cargo test --manifest-path src-tauri/Cargo.toml --locked audit10_real_copy_migration -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy database migration failed.' }
+          python scripts/upgrade_fixture.py verify-migrated $copy $baseline
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy data was changed or the new schema is missing.' }
       - uses: actions/upload-artifact@v6
         with:
           name: 3db-windows-x64-installer
