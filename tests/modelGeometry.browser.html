@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Model preview tests</title>
+<body><pre id="results">Running…</pre><canvas id="canvas" style="width:640px;height:400px"></canvas>
+<script type="module">
+import {parseThreeMf,parseStl} from '/src/modelGeometry.ts';
+import {createModelRenderer} from '/src/modelRenderer.ts';
+const results=[];let failures=0;
+const eq=(a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b))throw Error(JSON.stringify(a)+' != '+JSON.stringify(b))};
+const rejects=fn=>{let threw=false;try{fn()}catch{threw=true}if(!threw)throw Error('Expected rejection')};
+const cases=[];const test=(name,fn)=>cases.push({name,fn});
+const core='http://schemas.microsoft.com/3dmanufacturing/core/2015/02',prod='http://schemas.microsoft.com/3dmanufacturing/production/2015/06';
+const mesh='<object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/><vertex x="0" y="3" z="4"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>';
+const model=(resources,build='<item objectid="1"/>',unit='millimeter',attrs='')=>'<model xmlns="'+core+'" xmlns:p="'+prod+'" unit="'+unit+'" '+attrs+'><resources>'+resources+'</resources><build>'+build+'</build></model>';
+const doc=xml=>[{path:'3D/3dmodel.model',xml}];
+test('3MF units and default build',()=>eq(parseThreeMf(doc(model(mesh,undefined,'inch'))).dimensions,[50.8,76.19999999999999,101.6]));
+test('multiple build instances, nested components and transforms',()=>{
+  const resources=mesh+'<object id="2"><components><component objectid="1" transform="1 0 0 0 1 0 0 0 1 10 0 0"/></components></object>';
+  const m=parseThreeMf(doc(model(resources,'<item objectid="1"/><item objectid="2" transform="0 1 0 -1 0 0 0 0 1 0 0 0"/>')));
+  eq(m.parts,2);eq(m.dimensions,[5,12,4]);
+});
+test('production extension resolves cross-file components with distinct units',()=>{
+  const xml=model('<object id="2"><components><component objectid="1" p:path="/3D/Objects/part.model" transform="1 0 0 0 1 0 0 0 1 10 0 0"/></components></object>','<item objectid="2"/>','millimeter','requiredextensions="p"');
+  const m=parseThreeMf([{path:'_rels/.rels',xml:'<Relationships><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/main.model"/></Relationships>'},{path:'3D/main.model',xml},{path:'3D/Objects/part.model',xml:model(mesh,undefined,'centimeter')}]);
+  eq(m.dimensions,[20,30,40]);eq(m.center,[20,15,20]);eq(m.parts,1);
+});
+test('unbuilt resource objects do not affect dimensions',()=>{
+  const unused=mesh.replace('id="1"','id="99"').replace('x="2"','x="2000"');
+  eq(parseThreeMf(doc(model(mesh+unused))).dimensions,[2,3,4]);
+});
+test('invalid XML, missing references, cycles and bad indices fail clearly',()=>{
+  rejects(()=>parseThreeMf(doc('<model>')));
+  rejects(()=>parseThreeMf(doc(model(mesh,'<item objectid="99"/>'))));
+  rejects(()=>parseThreeMf(doc(model('<object id="1"><components><component objectid="1"/></components></object>'))));
+  rejects(()=>parseThreeMf(doc(model(mesh.replace('v3="2"','v3="999"')))));
+  rejects(()=>parseThreeMf(doc(model(mesh.replace('x="2"','x="NaN"')))));
+  rejects(()=>parseThreeMf(doc(model(mesh,undefined,undefined,'requiredextensions="unknown"'))));
+  rejects(()=>parseThreeMf(doc('<!DOCTYPE model [<!ENTITY x "x">]>'+model(mesh))));
+  rejects(()=>parseThreeMf(doc(model(mesh,'<item objectid="1" printable="false"/>'))));
+  rejects(()=>parseThreeMf(doc(model(mesh+mesh))));
+});
+test('WebGL renderer draws, interacts, resets and disposes',async()=>{
+  const canvas=document.querySelector('canvas'),m=parseThreeMf(doc(model(mesh)));
+  let errors=[];const renderer=createModelRenderer(canvas,m,e=>errors.push(e));
+  renderer.zoom(-0.2);renderer.reset();canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));
+  canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',shiftKey:true}));
+  canvas.dispatchEvent(new WheelEvent('wheel',{deltaY:10,cancelable:true}));
+  const drawn=await new Promise((resolve,reject)=>requestAnimationFrame(()=>{
+    try {
+      const gl=canvas.getContext('webgl'),pixels=new Uint8Array(canvas.width*canvas.height*4);
+      gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+      eq(gl.getError(),gl.NO_ERROR);
+      resolve(pixels.some((v,i)=>i%4===2&&v>50));
+    } catch(e) { reject(e); }
+  }));
+  eq(drawn,true);
+  renderer.dispose();eq(errors,[]);
+  // StrictMode-style remount must work without leaked listeners or buffers.
+  createModelRenderer(canvas,m,e=>errors.push(e)).dispose();eq(errors,[]);
+});
+for(const {name,fn} of cases){try{await fn();results.push('PASS '+name)}catch(e){failures++;results.push('FAIL '+name+': '+e)}}
+document.querySelector('#results').textContent=results.join('\n')+'\n'+(failures?'FAILED '+failures:'ALL PASSED');
+document.body.dataset.result=failures?'failed':'passed';
+</script></body></html>
