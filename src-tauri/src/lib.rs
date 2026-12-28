@@ -265,6 +265,8 @@ fn initialize_database_schema(conn: &mut Connection) -> Result<(), String> {
           PRIMARY KEY(version_id, relative_path)
         );")
       .map_err(|e| e.to_string())?;
+    let makerworld_column_exists: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_table_info('project_details') WHERE name='makerworld_url'", [], |r|r.get(0)).map_err(|e|e.to_string())?;
+    if makerworld_column_exists == 0 { tx.execute_batch("ALTER TABLE project_details ADD COLUMN makerworld_url TEXT NOT NULL DEFAULT '';").map_err(|e|e.to_string())?; }
     // Existing 0.3 project snapshot file contents become visible in per-file history.
     tx.execute_batch("INSERT OR IGNORE INTO file_revisions(id,project_id,relative_path,sha256,size_bytes,captured_at,source)
         SELECT lower(hex(randomblob(16))),v.project_id,f.relative_path,f.sha256,f.size_bytes,v.created_at,'project_snapshot'
@@ -1256,6 +1258,8 @@ struct ProjectDetails {
     author: String,
     license: String,
     source_url: String,
+    #[serde(default)]
+    makerworld_url: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
@@ -1268,7 +1272,7 @@ struct ThreeMfInfo {
 #[tauri::command]
 fn get_project_details(id:String) -> Result<ProjectDetails,String> {
     let conn=database()?;
-    let details=conn.query_row("SELECT category,author,license,source_url FROM project_details WHERE project_id=?1",[&id], |r| Ok(ProjectDetails{category:r.get(0)?,author:r.get(1)?,license:r.get(2)?,source_url:r.get(3)?}));
+    let details=conn.query_row("SELECT category,author,license,source_url,makerworld_url FROM project_details WHERE project_id=?1",[&id], |r| Ok(ProjectDetails{category:r.get(0)?,author:r.get(1)?,license:r.get(2)?,source_url:r.get(3)?,makerworld_url:r.get(4)?}));
     match details {
         Ok(v)=>Ok(v),
         Err(rusqlite::Error::QueryReturnedNoRows)=>{
@@ -1278,9 +1282,25 @@ fn get_project_details(id:String) -> Result<ProjectDetails,String> {
         Err(e)=>Err(e.to_string()),
     }
 }
+fn validate_makerworld_url(url:&str)->Result<(),String>{
+    let url=url.trim();
+    if url.is_empty(){return Ok(());}
+    let rest=url.strip_prefix("https://").ok_or("MakerWorld-Link muss HTTPS verwenden")?;
+    let (host,path)=rest.split_once('/').ok_or("MakerWorld-Modell-Link ist unvollständig")?;
+    if host!="makerworld.com"&&host!="www.makerworld.com"{return Err("Nur makerworld.com ist zulässig".into());}
+    if path.is_empty()||path.starts_with('/')||path.contains('\\')||path.chars().any(|c|c.is_control()||c.is_whitespace()){return Err("Ungültiger MakerWorld-Modell-Link".into());}
+    Ok(())
+}
+#[tauri::command]
+fn open_makerworld_page(app:tauri::AppHandle,url:String)->Result<(),String>{
+    if url.trim().is_empty(){return Err("Kein MakerWorld-Link hinterlegt".into());}
+    validate_makerworld_url(&url)?;
+    app.opener().open_url(url.trim().to_owned(),None::<&str>).map_err(|e|e.to_string())
+}
 fn save_project_details_impl(id:String, details:ProjectDetails)->Result<ProjectDetails,String>{
     if [details.category.as_str(),details.author.as_str(),details.license.as_str()].iter().any(|x|x.chars().count()>120)
-        || details.source_url.chars().count()>1000 {return Err("Metadatenfeld ist zu lang".into());}
+        || details.source_url.chars().count()>1000 || details.makerworld_url.chars().count()>1000 {return Err("Metadatenfeld ist zu lang".into());}
+    validate_makerworld_url(&details.makerworld_url)?;
     if !details.source_url.trim().is_empty()
         && !(details.source_url.starts_with("https://")||details.source_url.starts_with("http://")) {
         return Err("Quelladresse muss mit https:// oder http:// beginnen".into());
@@ -1295,9 +1315,9 @@ fn save_project_details_impl(id:String, details:ProjectDetails)->Result<ProjectD
     let tmp=dir.join("project.json.metadata.tmp");
     fs::write(&tmp,serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     // DB is primary. If manifest update fails, report explicitly so user knows synchronization is needed.
-    conn.execute("INSERT INTO project_details(project_id,category,author,license,source_url,updated_at) VALUES (?1,?2,?3,?4,?5,?6)
-       ON CONFLICT(project_id) DO UPDATE SET category=excluded.category,author=excluded.author,license=excluded.license,source_url=excluded.source_url,updated_at=excluded.updated_at",
-       params![id,details.category.trim(),details.author.trim(),details.license.trim(),details.source_url.trim(),Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
+    conn.execute("INSERT INTO project_details(project_id,category,author,license,source_url,makerworld_url,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7)
+       ON CONFLICT(project_id) DO UPDATE SET category=excluded.category,author=excluded.author,license=excluded.license,source_url=excluded.source_url,makerworld_url=excluded.makerworld_url,updated_at=excluded.updated_at",
+       params![id,details.category.trim(),details.author.trim(),details.license.trim(),details.source_url.trim(),details.makerworld_url.trim(),Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
     let _=fs::remove_file(&manifest_path);
     fs::rename(&tmp,&manifest_path).map_err(|e|format!("Metadaten in SQLite gespeichert, aber project.json konnte nicht aktualisiert werden: {e}"))?;
     Ok(details)
@@ -1434,11 +1454,24 @@ pub fn run(){
   tauri::Builder::default()
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![project_tools::project_file_index,project_tools::list_print_entries,project_tools::append_print_entry,project_tools::open_model_in_bambu,library_transfer::create_library_backup,library_transfer::verify_library_backup,library_transfer::restore_library_backup,library_preferences::set_next_library,library_preferences::restart_after_library_transfer,preview_cache::get_project_preview_selection,preview_cache::set_project_preview_selection,preview_cache::read_project_thumbnail,preview_cache::save_project_thumbnail,read_model_preview,model_preview::read_project_tile_image,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
+    .invoke_handler(tauri::generate_handler![project_tools::project_file_index,project_tools::list_print_entries,project_tools::append_print_entry,project_tools::open_model_in_bambu,library_transfer::create_library_backup,library_transfer::verify_library_backup,library_transfer::restore_library_backup,library_preferences::set_next_library,library_preferences::restart_after_library_transfer,preview_cache::get_project_preview_selection,preview_cache::set_project_preview_selection,preview_cache::read_project_thumbnail,preview_cache::save_project_thumbnail,read_model_preview,model_preview::read_project_tile_image,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,open_makerworld_page,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
     .run(tauri::generate_context!())
     .expect("3db konnte nicht gestartet werden");
 }
 
+#[cfg(test)]
+mod makerworld_publication_tests {
+    use super::*;
+    #[test]
+    fn makerworld_urls_must_have_exact_https_host() {
+        for url in ["", "https://makerworld.com/en/models/123", "https://www.makerworld.com/de/models/456"] {
+            assert!(validate_makerworld_url(url).is_ok(), "{url}");
+        }
+        for url in ["http://makerworld.com/de/models/1", "https://makerworld.com.evil.example/de/models/1", "https://other.example/1", "https://makerworld.com", "https://makerworld.com//evil"] {
+            assert!(validate_makerworld_url(url).is_err(), "{url}");
+        }
+    }
+}
 #[cfg(test)]
 mod import_safety_tests {
     use super::*;

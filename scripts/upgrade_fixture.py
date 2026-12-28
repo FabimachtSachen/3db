@@ -26,8 +26,19 @@ def snapshot(root):
     with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-        rows = {table: [list(row) for row in sorted(conn.execute(f"SELECT * FROM {table}"))]
-                for table in TABLES}
+        # Explicit historical columns are essential: additive schema migrations may
+        # introduce new columns without changing any pre-existing project metadata.
+        historical_details = (
+            "project_id", "category", "author", "license", "source_url", "updated_at"
+        )
+        rows = {}
+        for table in TABLES:
+            if table == "project_details":
+                columns = ", ".join(historical_details)
+                result = conn.execute(f"SELECT {columns} FROM project_details")
+            else:
+                result = conn.execute(f"SELECT * FROM {table}")
+            rows[table] = [list(row) for row in sorted(result)]
     files = {path.relative_to(root).as_posix(): digest(path.read_bytes())
              for path in root.rglob("*") if path.is_file()
              and not (path.parent == db.parent and path.name.startswith("3db.db"))}
@@ -89,6 +100,11 @@ def verify(root, baseline, migrated):
         db = root / ".3db" / "3db.db"
         with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as conn:
             assert conn.execute("SELECT COUNT(*) FROM print_entries").fetchone() == (0,)
+            # The migration adds only this optional field; old metadata must remain.
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(project_details)")}
+            assert "makerworld_url" in columns, "MakerWorld column missing after migration"
+            values = conn.execute("SELECT makerworld_url FROM project_details").fetchall()
+            assert values == [("",)], "Legacy project must default to unpublished"
     print("Legacy project, metadata, variants, revisions, snapshots and file hashes preserved.")
 
 
