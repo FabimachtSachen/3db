@@ -1,8 +1,12 @@
 //! Read-only, bounded transport for the model viewer. Never extracts archives to disk.
 use serde::Serialize;
-use std::{fs, io::Read, path::{Component, Path, PathBuf}};
+use std::{collections::HashSet, fs, io::Read, path::{Component, Path, PathBuf}};
 
 const MAX_FILE: u64 = 24 * 1024 * 1024;
+const MAX_STL_SOURCE: u64 = 160 * 1024 * 1024;
+const PREVIEW_TRIANGLE_TARGET: usize = 240_000;
+const PREVIEW_TRIANGLE_MIN: usize = 150_000;
+const DIRECT_TRIANGLE_LIMIT: usize = 300_000;
 const MAX_XML: u64 = 32 * 1024 * 1024;
 
 #[derive(Serialize)]
@@ -11,6 +15,15 @@ pub struct PreviewSource {
     format: String,
     bytes: Vec<u8>,
     documents: Vec<ModelDocument>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simplification: Option<SimplificationInfo>,
+}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct SimplificationInfo {
+    source_triangles: usize,
+    preview_triangles: usize,
+    original_dimensions: [f64;3],
 }
 #[derive(Serialize)]
 pub struct ModelDocument { path: String, xml: String }
@@ -30,20 +43,135 @@ fn resolve_file(base: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+
+fn binary_stl_triangles(bytes: &[u8]) -> Result<Option<usize>, String> {
+    if bytes.len() < 84 { return Ok(None); }
+    let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    let size = count.checked_mul(50).and_then(|n|n.checked_add(84))
+        .ok_or("Ungültige STL-Dreieckszahl")?;
+    Ok(if size == bytes.len() { Some(count) } else { None })
+}
+
+fn simplify_large_stl(bytes: &[u8], source_triangles: usize) -> Result<PreviewSource, String> {
+    let mut min=[f64::INFINITY;3];let mut max=[f64::NEG_INFINITY;3];
+    let mut triangle=[0.0f64;9];
+    let read_triangle=|index:usize, out:&mut [f64;9]| {
+        let start=84+index*50+12;
+        for (j,position) in out.iter_mut().enumerate() {
+            let at=start+j*4;
+            *position=f32::from_le_bytes(bytes[at..at+4].try_into().unwrap()) as f64;
+        }
+    };
+    for index in 0..source_triangles {
+        read_triangle(index,&mut triangle);
+        for (i,&value) in triangle.iter().enumerate() {
+            if !value.is_finite() || value.abs()>1e9 {return Err("Ungültige STL-Koordinaten".into());}
+            let axis=i%3;min[axis]=min[axis].min(value);max[axis]=max[axis].max(value);
+        }
+    }
+    let dimensions=std::array::from_fn(|i| max[i]-min[i]);
+    if dimensions.iter().all(|d|*d==0.0) {return Err("Modell besitzt keine Ausdehnung".into());}
+    // Quality-first preview: choose the *finest* grid that stays under the
+    // renderer budget. A fixed sequence of coarse grid sizes previously caused
+    // severe faceting and could jump well below 150,000 preview triangles.
+    //
+    // All triangles mapped into the same cell share a vertex, unlike triangle
+    // subsampling. This is still only a preview, not topology-proof remeshing.
+    let mut lower=2i32;
+    let mut upper=768i32;
+    let mut best:Option<(i32,Vec<[[f32;3];3]>)>=None;
+    for _ in 0..11 {
+        if lower>upper {break;}
+        let resolution=lower+(upper-lower)/2;
+        let mut seen:HashSet<[[i32;3];3]>=HashSet::new();
+        let mut triangles:Vec<[[f32;3];3]>=Vec::new();
+        let mut too_many=false;
+        for index in 0..source_triangles {
+            read_triangle(index,&mut triangle);
+            let mut cells=[[0i32;3];3];
+            for v in 0..3 {
+                for axis in 0..3 {
+                    let span=dimensions[axis];
+                    cells[v][axis]=if span==0.0 {0} else {
+                        (((triangle[v*3+axis]-min[axis])/span*resolution as f64).round() as i32)
+                            .clamp(0,resolution)
+                    };
+                }
+            }
+            if cells[0]==cells[1]||cells[1]==cells[2]||cells[0]==cells[2] {continue;}
+            let mut canonical=cells;canonical.sort_unstable();
+            if !seen.insert(canonical) {continue;}
+            let output=std::array::from_fn(|v|std::array::from_fn(|axis|{
+                (min[axis]+dimensions[axis]*cells[v][axis] as f64/resolution as f64) as f32
+            }));
+            let ab:[f64;3]=std::array::from_fn(|a|output[1][a] as f64-output[0][a] as f64);
+            let ac:[f64;3]=std::array::from_fn(|a|output[2][a] as f64-output[0][a] as f64);
+            let cross=[ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]];
+            if cross.iter().map(|x|x*x).sum::<f64>() < 1e-22 {continue;}
+            triangles.push(output);
+            if triangles.len()>PREVIEW_TRIANGLE_TARGET {too_many=true;break;}
+        }
+        if too_many {
+            // A finer grid is more expensive: search coarser.
+            upper=resolution-1;
+        }else{
+            // Keep the most detailed result under budget and try finer.
+            if !triangles.is_empty() && best.as_ref().is_none_or(|(_,prior)|triangles.len()>prior.len()) {
+                best=Some((resolution,triangles));
+            }
+            lower=resolution+1;
+        }
+    }
+    let (_resolution,triangles)=best.ok_or("Eine sichere vereinfachte Vorschau konnte nicht erzeugt werden")?;
+    // Highly repetitive or degenerate meshes may not contain 150k distinct,
+    // non-degenerate triangles after clustering. Avoid inventing triangles.
+    if source_triangles>=PREVIEW_TRIANGLE_MIN && triangles.len()<PREVIEW_TRIANGLE_MIN {
+        eprintln!("3db preview: source contains only {} distinct renderable triangles after clustering", triangles.len());
+    }
+    let mut compact=Vec::with_capacity(84+triangles.len()*50);
+    compact.resize(80,0);
+    compact.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    for tri in &triangles {
+        compact.extend_from_slice(&[0u8;12]); // Recompute normals in WebGL.
+        for point in tri {for coord in point{compact.extend_from_slice(&coord.to_le_bytes());}}
+        compact.extend_from_slice(&[0u8;2]);
+    }
+    Ok(PreviewSource {
+        format:"stl".into(),bytes:compact,documents:vec![],
+        simplification:Some(SimplificationInfo{
+            source_triangles,preview_triangles:triangles.len(),original_dimensions:dimensions
+        })
+    })
+}
+
 pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
     let path = resolve_file(base, relative)?;
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     if !["stl", "3mf", "obj"].contains(&extension.as_str()) { return Err("Nur STL, 3MF und OBJ werden unterstützt".into()); }
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_FILE {
-        return Err("Modell überschreitet das Vorschau-Limit von 24 MiB".into());
+    let size=file.metadata().map_err(|e| e.to_string())?.len();
+    // Large binary STL is decimated on a Rust blocking worker before IPC.
+    // Other formats retain their strict 24 MiB read cap for now.
+    if extension=="stl" {
+        if size>MAX_STL_SOURCE {return Err("STL überschreitet das sichere Vorschau-Limit von 160 MiB".into());}
+        let mut bytes=Vec::new();
+        (&mut file).take(MAX_STL_SOURCE+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+        if bytes.len() as u64>MAX_STL_SOURCE {return Err("STL-Datei ist zu groß".into());}
+        if let Some(triangles)=binary_stl_triangles(&bytes)? {
+            if triangles>DIRECT_TRIANGLE_LIMIT {
+                return simplify_large_stl(&bytes,triangles);
+            }
+        }
+        if size>MAX_FILE {return Err("Große ASCII-STL-Dateien können noch nicht vereinfacht werden".into());}
+        return Ok(PreviewSource{format:extension,bytes,documents:vec![],simplification:None});
     }
-    let mut bytes = Vec::new();
-    (&mut file).take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_FILE { return Err("Modelldatei ist zu groß".into()); }
-    if extension != "3mf" { return Ok(PreviewSource { format: extension, bytes, documents: vec![] }); }
-    let documents = archive_documents(std::io::Cursor::new(bytes))?;
-    Ok(PreviewSource { format: extension, bytes: vec![], documents })
+    if size>MAX_FILE {return Err("Modell überschreitet das Vorschau-Limit von 24 MiB".into());}
+    let mut bytes=Vec::new();
+    (&mut file).take(MAX_FILE+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len() as u64>MAX_FILE {return Err("Modelldatei ist zu groß".into());}
+    if extension!="3mf" {return Ok(PreviewSource{format:extension,bytes,documents:vec![],simplification:None});}
+    let documents=archive_documents(std::io::Cursor::new(bytes))?;
+    Ok(PreviewSource{format:extension,bytes:vec![],documents,simplification:None})
 }
 
 #[tauri::command]
@@ -133,6 +261,30 @@ mod tests {
             if &duplicate[i..i+10] == b"3D/b.model" { duplicate[i+3] = b'a'; }
         }
         assert!(archive_documents(Cursor::new(duplicate)).is_err());
+    }
+    #[test]
+    fn high_polygon_binary_stl_creates_bounded_readonly_preview() {
+        let count = 320_000usize;
+        let mut bytes=vec![0u8;84+count*50];
+        bytes[80..84].copy_from_slice(&(count as u32).to_le_bytes());
+        for i in 0..count {
+            let x=(i%800) as f32 * 0.01;
+            let y=(i/800) as f32 * 0.01;
+            let pts=[x,y,0.0,x+0.01,y,0.0,x,y+0.01,0.0];
+            for (j,p) in pts.iter().enumerate() {
+                let pos=84+i*50+12+j*4;
+                bytes[pos..pos+4].copy_from_slice(&p.to_le_bytes());
+            }
+        }
+        let source_copy=bytes.clone();
+        let preview=simplify_large_stl(&bytes,count).unwrap();
+        assert_eq!(bytes,source_copy,"source bytes must not be changed");
+        assert!(preview.bytes.len()<bytes.len());
+        let meta=preview.simplification.as_ref().unwrap();
+        assert_eq!(meta.source_triangles,count);
+        assert!(meta.preview_triangles>=PREVIEW_TRIANGLE_MIN && meta.preview_triangles<=PREVIEW_TRIANGLE_TARGET, "quality target not met: {} triangles", meta.preview_triangles);
+        assert_eq!(binary_stl_triangles(&preview.bytes).unwrap(),Some(meta.preview_triangles));
+        assert!(meta.original_dimensions[0]>7.9);
     }
     #[test]
     fn file_transport_is_bounded_read_only_and_confined() {

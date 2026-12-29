@@ -267,6 +267,8 @@ fn initialize_database_schema(conn: &mut Connection) -> Result<(), String> {
       .map_err(|e| e.to_string())?;
     let makerworld_column_exists: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_table_info('project_details') WHERE name='makerworld_url'", [], |r|r.get(0)).map_err(|e|e.to_string())?;
     if makerworld_column_exists == 0 { tx.execute_batch("ALTER TABLE project_details ADD COLUMN makerworld_url TEXT NOT NULL DEFAULT '';").map_err(|e|e.to_string())?; }
+    let has_publications: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_table_info('project_details') WHERE name='publications_json'", [], |r|r.get(0)).map_err(|e|e.to_string())?;
+    if has_publications == 0 { tx.execute_batch("ALTER TABLE project_details ADD COLUMN publications_json TEXT NOT NULL DEFAULT '{}';").map_err(|e|e.to_string())?; }
     // Existing 0.3 project snapshot file contents become visible in per-file history.
     tx.execute_batch("INSERT OR IGNORE INTO file_revisions(id,project_id,relative_path,sha256,size_bytes,captured_at,source)
         SELECT lower(hex(randomblob(16))),v.project_id,f.relative_path,f.sha256,f.size_bytes,v.created_at,'project_snapshot'
@@ -1260,6 +1262,8 @@ struct ProjectDetails {
     source_url: String,
     #[serde(default)]
     makerworld_url: String,
+    #[serde(default)]
+    publications: std::collections::BTreeMap<String,String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
@@ -1272,7 +1276,15 @@ struct ThreeMfInfo {
 #[tauri::command]
 fn get_project_details(id:String) -> Result<ProjectDetails,String> {
     let conn=database()?;
-    let details=conn.query_row("SELECT category,author,license,source_url,makerworld_url FROM project_details WHERE project_id=?1",[&id], |r| Ok(ProjectDetails{category:r.get(0)?,author:r.get(1)?,license:r.get(2)?,source_url:r.get(3)?,makerworld_url:r.get(4)?}));
+    let details=conn.query_row("SELECT category,author,license,source_url,makerworld_url,publications_json FROM project_details WHERE project_id=?1",[&id], |r| {
+        let raw: String = r.get(5)?;
+        let mut publications: std::collections::BTreeMap<String,String> = serde_json::from_str(&raw).unwrap_or_default();
+        let makerworld_url: String = r.get(4)?;
+        if !makerworld_url.is_empty() && !publications.contains_key("makerworld") {
+            publications.insert("makerworld".into(), makerworld_url.clone());
+        }
+        Ok(ProjectDetails{category:r.get(0)?,author:r.get(1)?,license:r.get(2)?,source_url:r.get(3)?,makerworld_url,publications})
+    });
     match details {
         Ok(v)=>Ok(v),
         Err(rusqlite::Error::QueryReturnedNoRows)=>{
@@ -1297,7 +1309,40 @@ fn open_makerworld_page(app:tauri::AppHandle,url:String)->Result<(),String>{
     validate_makerworld_url(&url)?;
     app.opener().open_url(url.trim().to_owned(),None::<&str>).map_err(|e|e.to_string())
 }
-fn save_project_details_impl(id:String, details:ProjectDetails)->Result<ProjectDetails,String>{
+fn validate_publication_url(platform:&str,url:&str)->Result<(),String> {
+    let domains: &[&str] = match platform {
+        "makerworld" => &["makerworld.com","www.makerworld.com"],
+        "printables" => &["printables.com","www.printables.com"],
+        "thingiverse" => &["thingiverse.com","www.thingiverse.com"],
+        "cults3d" => &["cults3d.com","www.cults3d.com"],
+        _ => return Err("Nicht unterstützte Veröffentlichungsplattform".into()),
+    };
+    if url.trim().is_empty(){return Ok(());}
+    if url.chars().count()>1000{return Err("Veröffentlichungslink ist zu lang".into());}
+    let rest=url.strip_prefix("https://").ok_or("Veröffentlichungslink muss HTTPS verwenden")?;
+    let (host,path)=rest.split_once('/').ok_or("Veröffentlichungslink ist unvollständig")?;
+    if !domains.contains(&host){return Err("Link passt nicht zur gewählten Plattform".into());}
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.chars().any(|c|c.is_control()||c.is_whitespace()){
+        return Err("Ungültiger Veröffentlichungslink".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+fn open_publication_page(app:tauri::AppHandle,platform:String,url:String)->Result<(),String>{
+    if url.trim().is_empty(){return Err("Kein Veröffentlichungslink hinterlegt".into());}
+    validate_publication_url(&platform,&url)?;
+    app.opener().open_url(url.trim().to_owned(),None::<&str>).map_err(|e|e.to_string())
+}
+fn save_project_details_impl(id:String, mut details:ProjectDetails)->Result<ProjectDetails,String>{
+    // Preserve 1.1.1 MakerWorld links on upgrade and older API clients.
+    if !details.publications.contains_key("makerworld") && !details.makerworld_url.trim().is_empty(){
+        details.publications.insert("makerworld".into(),details.makerworld_url.trim().into());
+    }
+    for (platform,url) in &details.publications {
+        validate_publication_url(platform,url)?;
+    }
+    details.publications.retain(|_,url|!url.trim().is_empty());
+    details.makerworld_url = details.publications.get("makerworld").cloned().unwrap_or_default();
     if [details.category.as_str(),details.author.as_str(),details.license.as_str()].iter().any(|x|x.chars().count()>120)
         || details.source_url.chars().count()>1000 || details.makerworld_url.chars().count()>1000 {return Err("Metadatenfeld ist zu lang".into());}
     validate_makerworld_url(&details.makerworld_url)?;
@@ -1315,9 +1360,9 @@ fn save_project_details_impl(id:String, details:ProjectDetails)->Result<ProjectD
     let tmp=dir.join("project.json.metadata.tmp");
     fs::write(&tmp,serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
     // DB is primary. If manifest update fails, report explicitly so user knows synchronization is needed.
-    conn.execute("INSERT INTO project_details(project_id,category,author,license,source_url,makerworld_url,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7)
-       ON CONFLICT(project_id) DO UPDATE SET category=excluded.category,author=excluded.author,license=excluded.license,source_url=excluded.source_url,makerworld_url=excluded.makerworld_url,updated_at=excluded.updated_at",
-       params![id,details.category.trim(),details.author.trim(),details.license.trim(),details.source_url.trim(),details.makerworld_url.trim(),Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
+    conn.execute("INSERT INTO project_details(project_id,category,author,license,source_url,makerworld_url,publications_json,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+       ON CONFLICT(project_id) DO UPDATE SET category=excluded.category,author=excluded.author,license=excluded.license,source_url=excluded.source_url,makerworld_url=excluded.makerworld_url,publications_json=excluded.publications_json,updated_at=excluded.updated_at",
+       params![id,details.category.trim(),details.author.trim(),details.license.trim(),details.source_url.trim(),details.makerworld_url.trim(),serde_json::to_string(&details.publications).map_err(|e|e.to_string())?,Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
     let _=fs::remove_file(&manifest_path);
     fs::rename(&tmp,&manifest_path).map_err(|e|format!("Metadaten in SQLite gespeichert, aber project.json konnte nicht aktualisiert werden: {e}"))?;
     Ok(details)
@@ -1454,11 +1499,31 @@ pub fn run(){
   tauri::Builder::default()
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![project_tools::project_file_index,project_tools::list_print_entries,project_tools::append_print_entry,project_tools::open_model_in_bambu,library_transfer::create_library_backup,library_transfer::verify_library_backup,library_transfer::restore_library_backup,library_preferences::set_next_library,library_preferences::restart_after_library_transfer,preview_cache::get_project_preview_selection,preview_cache::set_project_preview_selection,preview_cache::read_project_thumbnail,preview_cache::save_project_thumbnail,read_model_preview,model_preview::read_project_tile_image,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,open_makerworld_page,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
+    .invoke_handler(tauri::generate_handler![project_tools::project_file_index,project_tools::list_print_entries,project_tools::append_print_entry,project_tools::open_model_in_bambu,library_transfer::create_library_backup,library_transfer::verify_library_backup,library_transfer::restore_library_backup,library_preferences::set_next_library,library_preferences::restart_after_library_transfer,preview_cache::get_project_preview_selection,preview_cache::set_project_preview_selection,preview_cache::read_project_thumbnail,preview_cache::save_project_thumbnail,read_model_preview,model_preview::read_project_tile_image,list_model_preview_candidates,list_projects,get_library_path,create_project,update_project,list_project_files,open_project_folder,open_project_file,scan_project_changes,acknowledge_project_changes,list_project_versions,list_version_files,create_project_version,list_file_revisions,import_project_files,recover_file_revision,preview_project_import,import_existing_project,list_project_variants,create_variant,update_variant,delete_variant,set_file_variants,get_project_details,save_project_details,open_makerworld_page,open_publication_page,inspect_3mf,get_project_completeness,list_completeness_summaries,set_check_rule,add_check_task,delete_check_task,get_global_file_requirements,set_global_file_requirement,get_diagnostic_log_path,open_diagnostic_folder])
     .run(tauri::generate_context!())
     .expect("3db konnte nicht gestartet werden");
 }
 
+#[cfg(test)]
+mod publication_platform_tests {
+    use super::*;
+    #[test]
+    fn supported_platforms_validate_domains() {
+        for (platform,url) in [
+            ("makerworld","https://makerworld.com/en/models/123"),
+            ("printables","https://www.printables.com/model/456"),
+            ("thingiverse","https://www.thingiverse.com/thing:789"),
+            ("cults3d","https://cults3d.com/en/3d-model/tool/example"),
+        ]{ assert!(validate_publication_url(platform,url).is_ok(), "{platform}: {url}"); }
+        for (platform,url) in [
+            ("makerworld","https://makerworld.com.evil.example/en/models/123"),
+            ("printables","http://printables.com/model/1"),
+            ("thingiverse","https://thingiverse.com.evil.example/thing:1"),
+            ("cults3d","https://printables.com/model/1"),
+            ("other","https://example.com/1"),
+        ]{ assert!(validate_publication_url(platform,url).is_err(), "{platform}: {url}"); }
+    }
+}
 #[cfg(test)]
 mod makerworld_publication_tests {
     use super::*;

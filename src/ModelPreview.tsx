@@ -33,7 +33,7 @@ export default function ModelPreview({projectId,relativePath,onClose,hidePath=fa
         <div className="buttons"><button className="btn tiny" onClick={()=>controls.current?.reset()}>Zentrieren / Ansicht zurücksetzen</button><button className="btn tiny" aria-label="Vergrößern" onClick={()=>controls.current?.zoom(-0.2)}>+</button><button className="btn tiny" aria-label="Verkleinern" onClick={()=>controls.current?.zoom(0.2)}>−</button><button className="btn tiny" onClick={()=>setAttempt(v=>v+1)}>Modell neu laden</button></div>
         <canvas ref={canvas} className="model-canvas" tabIndex={0} aria-label="Interaktive 3D-Ansicht" aria-describedby="model-preview-help"/>
         <p id="model-preview-help" className="muted">Drehen: linke Maustaste · Zoomen: Mausrad · Verschieben: rechte/mittlere Maustaste oder Umschalt + Ziehen. Tastatur: Pfeile drehen, Umschalt + Pfeile verschieben, +/− zoomen, Pos1 setzt zurück.</p>
-        <p><strong>X × Y × Z: {model.dimensions.map(format).join(' × ')} mm</strong><br/>{model.parts} Mesh-Instanz(en) · {format(model.positions.length/9)} Dreiecke · Z zeigt nach oben</p>
+        <p><strong>X × Y × Z: {(model.originalDimensions||model.dimensions).map(format).join(' × ')} mm</strong><br/>{model.parts} Mesh-Instanz(en) · {format(model.positions.length/9)} Vorschau-Dreiecke{model.sourceTriangles ? ` (Original: ${format(model.sourceTriangles)})` : ''} · Z zeigt nach oben</p>
         {model.warnings.map((w,i)=><p className="muted" key={i}>{w}</p>)}
       </>}
     </>}
