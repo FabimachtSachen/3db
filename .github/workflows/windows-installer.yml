@@ -5,6 +5,7 @@ on:
   pull_request:
     branches:
       - release/**
+      - feature/makerworld-publication
   push:
     branches:
       - feature/3d-model-preview
