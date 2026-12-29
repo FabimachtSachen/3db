@@ -241,6 +241,30 @@ mod tests {
         assert!(archive_documents(Cursor::new(duplicate)).is_err());
     }
     #[test]
+    fn high_polygon_binary_stl_creates_bounded_readonly_preview() {
+        let count = 320_000usize;
+        let mut bytes=vec![0u8;84+count*50];
+        bytes[80..84].copy_from_slice(&(count as u32).to_le_bytes());
+        for i in 0..count {
+            let x=(i%800) as f32 * 0.01;
+            let y=(i/800) as f32 * 0.01;
+            let pts=[x,y,0.0,x+0.01,y,0.0,x,y+0.01,0.0];
+            for (j,p) in pts.iter().enumerate() {
+                let pos=84+i*50+12+j*4;
+                bytes[pos..pos+4].copy_from_slice(&p.to_le_bytes());
+            }
+        }
+        let source_copy=bytes.clone();
+        let preview=simplify_large_stl(&bytes,count).unwrap();
+        assert_eq!(bytes,source_copy,"source bytes must not be changed");
+        assert!(preview.bytes.len()<bytes.len());
+        let meta=preview.simplification.as_ref().unwrap();
+        assert_eq!(meta.source_triangles,count);
+        assert!(meta.preview_triangles>0 && meta.preview_triangles<=PREVIEW_TRIANGLE_TARGET);
+        assert_eq!(binary_stl_triangles(&preview.bytes).unwrap(),Some(meta.preview_triangles));
+        assert!(meta.original_dimensions[0]>7.9);
+    }
+    #[test]
     fn file_transport_is_bounded_read_only_and_confined() {
         let base = std::env::temp_dir().join(format!("3db-preview-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&base).unwrap();
