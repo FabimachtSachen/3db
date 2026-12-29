@@ -282,7 +282,7 @@ mod tests {
         assert!(preview.bytes.len()<bytes.len());
         let meta=preview.simplification.as_ref().unwrap();
         assert_eq!(meta.source_triangles,count);
-        assert!(meta.preview_triangles>0 && meta.preview_triangles<=PREVIEW_TRIANGLE_TARGET);
+        assert!(meta.preview_triangles>=PREVIEW_TRIANGLE_MIN && meta.preview_triangles<=PREVIEW_TRIANGLE_TARGET, "quality target not met: {} triangles", meta.preview_triangles);
         assert_eq!(binary_stl_triangles(&preview.bytes).unwrap(),Some(meta.preview_triangles));
         assert!(meta.original_dimensions[0]>7.9);
     }
