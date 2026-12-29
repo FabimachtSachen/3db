@@ -13,6 +13,8 @@ import SelectedFilePrintInfo from './SelectedFilePrintInfo';
 import ProjectVersionComparison from './ProjectVersionComparison';
 import ProjectPrintHistory from './ProjectPrintHistory';
 import LibraryBackupSettings from './LibraryBackupSettings';
+import PublicationMarks, {publicationPlatforms} from './PublicationMarks';
+import type {PublicationUrls,PublicationPlatform} from './PublicationMarks';
 import {acceptsFileType, matchingFiles} from './projectSearch';
 import type {FileFilter} from './projectSearch';
 import {prerenderProject} from './projectThumbnails';
@@ -47,7 +49,7 @@ type VariantFileLink={variantId:string;relativePath:string};
 type VariantOverview={variants:Variant[];links:VariantFileLink[]};
 type ImportMapping={sourceRelativePath:string;category:string;targetName:string|null};
 type Input={name:string;description:string;status:Status;tags:string[]};
-type ProjectDetails={category:string;author:string;license:string;sourceUrl:string;makerworldUrl:string};
+type ProjectDetails={category:string;author:string;license:string;sourceUrl:string;makerworldUrl:string;publications:PublicationUrls};
 
 type CheckItem={id:string;label:string;ruleType:'stl'|'3mf'|'image'|'pdf'|'task';required:boolean;completed:boolean;matchedFiles:string[]};
 type CheckSummary={projectId:string;done:number;total:number;percent:number;complete:boolean};
@@ -59,7 +61,7 @@ type PanelId='changes'|'versions'|'completeness'|'metadata'|'variants'|'files'|'
 type PanelConfig={id:PanelId;visible:boolean;column:1|2};
 const panelNames:Record<PanelId,string>={changes:'Dateiänderungen',versions:'Versionsverwaltung',completeness:'Vollständigkeit',metadata:'Projektmetadaten',variants:'Projektvarianten',files:'Projektdateien',info:'Projektinformationen'};
 const defaultPanels:PanelConfig[]=(Object.keys(panelNames) as PanelId[]).map(id=>({id,visible:true,column:(['metadata','variants','info'].includes(id)?2:1) as 1|2}));
-const blankDetails:ProjectDetails={category:'',author:'',license:'',sourceUrl:'',makerworldUrl:''};
+const blankDetails:ProjectDetails={category:'',author:'',license:'',sourceUrl:'',makerworldUrl:'',publications:{}};
 type Page='dashboard'|'projects'|'settings'|'import';
 type VersionBump='major'|'minor';
 // Alte, freie Versionsbezeichnungen bleiben lesbar, sind aber keine gültigen SemVer-Nummern.
@@ -172,7 +174,7 @@ function App(){
  };
  const load=async()=>{try{setProjects(await invoke<Project[]>('list_projects'));setLibraryPath(await invoke<string>('get_library_path'));setError('')}catch(e){setError(String(e))}};
  useEffect(()=>{void load()},[]);
- useEffect(()=>{let active=true;Promise.all(projects.map(async p=>[p.id,await invoke<ProjectDetails>('get_project_details',{id:p.id})] as const)).then(v=>{if(active){setCategories(Object.fromEntries(v.map(([id,d])=>[id,d.category])));setMakerworldUrls(Object.fromEntries(v.map(([id,d])=>[id,d.makerworldUrl||''])))}}).catch(()=>{});return()=>{active=false}},[projects]);
+ useEffect(()=>{let active=true;Promise.all(projects.map(async p=>[p.id,await invoke<ProjectDetails>('get_project_details',{id:p.id})] as const)).then(v=>{if(active){setCategories(Object.fromEntries(v.map(([id,d])=>[id,d.category])));setPublicationLinks(Object.fromEntries(v.map(([id,d])=>[id,d.publications||{makerworld:d.makerworldUrl||''}])))}}).catch(()=>{});return()=>{active=false}},[projects]);
  const current=projects.find(p=>p.id===chosen)||null;
  const nextLabel=useMemo(()=>nextVersion(versions,versionKind),[versions,versionKind]);
  const [details,setDetails]=useState<ProjectDetails>(blankDetails),[detailsOpen,setDetailsOpen]=useState(false),[detailsBusy,setDetailsBusy]=useState(false);
@@ -254,7 +256,7 @@ function App(){
    catch(e){setError(String(e))}finally{setCheckBusy(false)}
  };
  const [categoryFilter,setCategoryFilter]=useState('all'),[categories,setCategories]=useState<Record<string,string>>({});
- const [makerworldUrls,setMakerworldUrls]=useState<Record<string,string>>({});
+ const [publicationLinks,setPublicationLinks]=useState<Record<string,PublicationUrls>>({});
 
  useEffect(()=>{
    if(!chosen){setDetails(blankDetails);setDetailsOpen(false);setChanges([]);setVersions([]);setVariantInfo({variants:[],links:[]});setExpandedVersion(null);setFileHistory({});return;}
@@ -470,13 +472,13 @@ function App(){
    }catch(e){setError(String(e))}finally{setBusy(false)} };
  const saveDetails=async()=>{
   if(!current)return;setDetailsBusy(true);setError('');
-  try{const saved=await invoke<ProjectDetails>('save_project_details',{id:current.id,details});setDetails(saved);setNotice('Projektmetadaten gespeichert.');setCategories(old=>({...old,[current.id]:saved.category}));setMakerworldUrls(old=>({...old,[current.id]:saved.makerworldUrl||''}));}
+  try{const saved=await invoke<ProjectDetails>('save_project_details',{id:current.id,details});setDetails(saved);setNotice('Projektmetadaten gespeichert.');setCategories(old=>({...old,[current.id]:saved.category}));setPublicationLinks(old=>({...old,[current.id]:saved.publications||{makerworld:saved.makerworldUrl||''}}));}
   catch(e){setError(String(e))}finally{setDetailsBusy(false)}
  };
- const openMakerworld=(url:string)=>{void invoke('open_makerworld_page',{url}).catch(e=>setError(String(e)))};
+ const openPublication=(platform:PublicationPlatform,url:string)=>{void invoke('open_publication_page',{platform,url}).catch(e=>setError(String(e)))};
  const card=(p:Project)=><button className={'project-card '+(!showPreviews?'compact':'')} key={p.id} onClick={()=>{setFileMatch(null);setChosen(p.id);setPage('projects');setNotice('')}}>
    {showPreviews&&<ProjectModelCover key={p.updatedAt+":"+p.fileCount+":"+(previewRevision[p.id]??0)} projectId={p.id}><span className="cover-symbol">{p.status==='finished'?'◈':p.status==='working'?'⬡':'◇'}</span><span className="cover-type">{p.fileCount} Dateien</span></ProjectModelCover>}
-   {!!makerworldUrls[p.id]&&<span className="makerworld-badge" title="Auf MakerWorld veröffentlicht – Link in den Projektdetails öffnen">MW <ExternalLink size={10}/></span>}<div className="card-content"><div className="card-title">{p.name}</div>{!showPreviews&&<p className="description">{p.description||'Keine Beschreibung'}</p>}
+   <PublicationMarks urls={publicationLinks[p.id]||{}}/><div className="card-content"><div className="card-title">{p.name}</div>{!showPreviews&&<p className="description">{p.description||'Keine Beschreibung'}</p>}
    <div className="card-bottom">{checkSummaries[p.id]&&<span className={"tag completeness-tag "+(checkSummaries[p.id].complete?"complete":"incomplete")}>{checkSummaries[p.id].percent}% vollständig</span>}{categories[p.id]&&<span className="tag">{categories[p.id]}</span>}<span className={'status '+p.status}>{statusNames[p.status]}</span><span className="muted">{date(p.updatedAt)}</span></div>
    <div className="tags">{p.tags.slice(0,3).map(t=><span className="tag" key={t}>{t}</span>)}{!showPreviews&&<span className="muted">{p.fileCount} Dateien</span>}</div></div></button>;
  return <div className={'app '+(dark?'dark':'light')}>
@@ -561,8 +563,9 @@ function App(){
          <label>Kategorie<input maxLength={120} value={details.category} placeholder="z. B. Funktionsteil" onChange={e=>setDetails(v=>({...v,category:e.target.value}))}/></label>
          <label>Autor / Ersteller<input maxLength={120} value={details.author} placeholder="Optional" onChange={e=>setDetails(v=>({...v,author:e.target.value}))}/></label>
          <label>Lizenz<input maxLength={120} value={details.license} placeholder="z. B. CC BY 4.0" onChange={e=>setDetails(v=>({...v,license:e.target.value}))}/></label>
-         <label>Quelle (URL)<input maxLength={1000} type="url" value={details.sourceUrl} placeholder="https://…" onChange={e=>setDetails(v=>({...v,sourceUrl:e.target.value}))}/></label><label>MakerWorld-Modell (URL)<input maxLength={1000} type="url" value={details.makerworldUrl} placeholder="https://makerworld.com/de/models/…" onChange={e=>setDetails(v=>({...v,makerworldUrl:e.target.value}))}/></label>
-       </div><div className="buttons end">{!!details.makerworldUrl&&<button className="btn" type="button" onClick={()=>openMakerworld(details.makerworldUrl)}><ExternalLink size={15}/> Auf MakerWorld öffnen</button>}<button className="btn primary" disabled={detailsBusy} onClick={()=>void saveDetails()}><Save size={15}/> {detailsBusy?'Speichert…':'Metadaten speichern'}</button></div><p className="muted">MakerWorld: Veröffentlichungsstatus anhand des gespeicherten Links, ohne Online-Abgleich. Daten werden in SQLite und project.json abgelegt.</p></>}
+         <label>Quelle (URL)<input maxLength={1000} type="url" value={details.sourceUrl} placeholder="https://…" onChange={e=>setDetails(v=>({...v,sourceUrl:e.target.value}))}/></label>
+          {publicationPlatforms.map(platform=><label key={platform.key}>{platform.label} (Modelllink)<input maxLength={1000} type="url" value={details.publications?.[platform.key]||''} placeholder={platform.placeholder} onChange={e=>setDetails(v=>({...v,publications:{...v.publications,[platform.key]:e.target.value},...(platform.key==='makerworld'?{makerworldUrl:e.target.value}:{})}))}/></label>)}
+       </div><div className="buttons end">{publicationPlatforms.filter(p=>!!details.publications?.[p.key]?.trim()).map(platform=><button key={platform.key} className="btn" type="button" onClick={()=>openPublication(platform.key,details.publications[platform.key]||'')}><ExternalLink size={15}/> {platform.label} öffnen</button>)}<button className="btn primary" disabled={detailsBusy} onClick={()=>void saveDetails()}><Save size={15}/> {detailsBusy?'Speichert…':'Metadaten speichern'}</button></div><p className="muted">Kleine Kürzel auf der Projektvorschau markieren gespeicherte Veröffentlichungslinks. Kein automatischer Online-Abgleich. Angaben werden in SQLite und project.json gespeichert.</p></>}
       </section>),
         variants: (<section className="panel variant-panel">
        <div className="panel-heading"><div><h2>Projektvarianten ({variantInfo.variants.length})</h2></div></div>
