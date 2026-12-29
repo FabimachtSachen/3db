@@ -4,7 +4,8 @@ use std::{collections::HashSet, fs, io::Read, path::{Component, Path, PathBuf}};
 
 const MAX_FILE: u64 = 24 * 1024 * 1024;
 const MAX_STL_SOURCE: u64 = 160 * 1024 * 1024;
-const PREVIEW_TRIANGLE_TARGET: usize = 120_000;
+const PREVIEW_TRIANGLE_TARGET: usize = 240_000;
+const PREVIEW_TRIANGLE_MIN: usize = 150_000;
 const DIRECT_TRIANGLE_LIMIT: usize = 300_000;
 const MAX_XML: u64 = 32 * 1024 * 1024;
 
@@ -70,13 +71,21 @@ fn simplify_large_stl(bytes: &[u8], source_triangles: usize) -> Result<PreviewSo
     }
     let dimensions=std::array::from_fn(|i| max[i]-min[i]);
     if dimensions.iter().all(|d|*d==0.0) {return Err("Modell besitzt keine Ausdehnung".into());}
-    // Consistent vertex clustering: identical grid cells share the same vertex,
-    // unlike dropping every Nth triangle, which would leave arbitrary holes.
-    // Retry with progressively coarser cells until memory and triangle target fit.
-    for resolution in [160i32,112,80,56,40,28,20,12,8,4,2] {
+    // Quality-first preview: choose the *finest* grid that stays under the
+    // renderer budget. A fixed sequence of coarse grid sizes previously caused
+    // severe faceting and could jump well below 150,000 preview triangles.
+    //
+    // All triangles mapped into the same cell share a vertex, unlike triangle
+    // subsampling. This is still only a preview, not topology-proof remeshing.
+    let mut lower=2i32;
+    let mut upper=768i32;
+    let mut best:Option<(i32,Vec<[[f32;3];3]>)>=None;
+    for _ in 0..11 {
+        if lower>upper {break;}
+        let resolution=lower+(upper-lower)/2;
         let mut seen:HashSet<[[i32;3];3]>=HashSet::new();
         let mut triangles:Vec<[[f32;3];3]>=Vec::new();
-        let mut over_limit=false;
+        let mut too_many=false;
         for index in 0..source_triangles {
             read_triangle(index,&mut triangle);
             let mut cells=[[0i32;3];3];
@@ -95,31 +104,44 @@ fn simplify_large_stl(bytes: &[u8], source_triangles: usize) -> Result<PreviewSo
             let output=std::array::from_fn(|v|std::array::from_fn(|axis|{
                 (min[axis]+dimensions[axis]*cells[v][axis] as f64/resolution as f64) as f32
             }));
-            // Grid-aligned points can become collinear even if cell keys differ.
             let ab:[f64;3]=std::array::from_fn(|a|output[1][a] as f64-output[0][a] as f64);
             let ac:[f64;3]=std::array::from_fn(|a|output[2][a] as f64-output[0][a] as f64);
             let cross=[ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]];
             if cross.iter().map(|x|x*x).sum::<f64>() < 1e-22 {continue;}
             triangles.push(output);
-            if triangles.len()>PREVIEW_TRIANGLE_TARGET {over_limit=true;break;}
+            if triangles.len()>PREVIEW_TRIANGLE_TARGET {too_many=true;break;}
         }
-        if over_limit || triangles.is_empty() {continue;}
-        let mut compact=Vec::with_capacity(84+triangles.len()*50);
-        compact.resize(80,0);
-        compact.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
-        for tri in &triangles {
-            compact.extend_from_slice(&[0u8;12]); // Recompute normals in WebGL.
-            for point in tri {for coord in point{compact.extend_from_slice(&coord.to_le_bytes());}}
-            compact.extend_from_slice(&[0u8;2]);
+        if too_many {
+            // A finer grid is more expensive: search coarser.
+            upper=resolution-1;
+        }else{
+            // Keep the most detailed result under budget and try finer.
+            if !triangles.is_empty() && best.as_ref().is_none_or(|(_,prior)|triangles.len()>prior.len()) {
+                best=Some((resolution,triangles));
+            }
+            lower=resolution+1;
         }
-        return Ok(PreviewSource {
-            format:"stl".into(),bytes:compact,documents:vec![],
-            simplification:Some(SimplificationInfo{
-                source_triangles,preview_triangles:triangles.len(),original_dimensions:dimensions
-            })
-        });
     }
-    Err("Eine sichere vereinfachte Vorschau konnte nicht erzeugt werden".into())
+    let (_resolution,triangles)=best.ok_or("Eine sichere vereinfachte Vorschau konnte nicht erzeugt werden")?;
+    // Highly repetitive or degenerate meshes may not contain 150k distinct,
+    // non-degenerate triangles after clustering. Avoid inventing triangles.
+    if source_triangles>=PREVIEW_TRIANGLE_MIN && triangles.len()<PREVIEW_TRIANGLE_MIN {
+        eprintln!("3db preview: source contains only {} distinct renderable triangles after clustering", triangles.len());
+    }
+    let mut compact=Vec::with_capacity(84+triangles.len()*50);
+    compact.resize(80,0);
+    compact.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    for tri in &triangles {
+        compact.extend_from_slice(&[0u8;12]); // Recompute normals in WebGL.
+        for point in tri {for coord in point{compact.extend_from_slice(&coord.to_le_bytes());}}
+        compact.extend_from_slice(&[0u8;2]);
+    }
+    Ok(PreviewSource {
+        format:"stl".into(),bytes:compact,documents:vec![],
+        simplification:Some(SimplificationInfo{
+            source_triangles,preview_triangles:triangles.len(),original_dimensions:dimensions
+        })
+    })
 }
 
 pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
