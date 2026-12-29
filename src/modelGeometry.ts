@@ -1,8 +1,8 @@
 // Geometry retains source X/Y/Z axes. Positions are centered in millimetres
 // before conversion to Float32, preserving precision for far-offset models.
 export type Matrix = number[];
-export type PreviewSource = {format: string; bytes: number[]; documents: {path: string; xml: string}[]};
-export type Model = {positions: Float32Array; dimensions: number[]; center: number[]; parts: number; warnings: string[]};
+export type PreviewSource = {format: string; bytes: number[]; documents: {path: string; xml: string}[]; simplification?: {sourceTriangles:number;previewTriangles:number;originalDimensions:number[]}};
+export type Model = {positions: Float32Array; dimensions: number[]; center: number[]; parts: number; warnings: string[];originalDimensions?:number[];sourceTriangles?:number};
 export const MAX_TRIANGLES = 300_000;
 export const identity = (): Matrix => [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 export function multiply(a: Matrix, b: Matrix): Matrix {
@@ -162,10 +162,18 @@ export function parseThreeMf(documents: PreviewSource['documents'], parseXml:(xm
   return finish(points,parts,warnings);
 }
 export function parseModel(source: PreviewSource):Model {
-  if(source.format==='stl')return parseStl(new Uint8Array(source.bytes));
-  if(source.format==='3mf')return parseThreeMf(source.documents);
-  if(source.format==='obj')return parseObj(new TextDecoder().decode(new Uint8Array(source.bytes)));
-  throw Error('Nicht unterstütztes Modellformat');
+  let model:Model;
+  if(source.format==='stl')model=parseStl(new Uint8Array(source.bytes));
+  else if(source.format==='3mf')model=parseThreeMf(source.documents);
+  else if(source.format==='obj')model=parseObj(new TextDecoder().decode(new Uint8Array(source.bytes)));
+  else throw Error('Nicht unterstütztes Modellformat');
+  if(source.simplification){
+    const info=source.simplification;
+    model.originalDimensions=info.originalDimensions;
+    model.sourceTriangles=info.sourceTriangles;
+    model.warnings.push(`Optimierte Vorschau: ${info.sourceTriangles.toLocaleString('de-DE')} → ${info.previewTriangles.toLocaleString('de-DE')} Dreiecke. Die originale Datei wird nicht verändert.`);
+  }
+  return model;
 }
 
 export function parseObj(text: string): Model {
