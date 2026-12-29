@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - feature/3d-model-preview
+      - feature/1.1.2-publication-platforms
       - release/**
 
 permissions:
