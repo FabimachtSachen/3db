@@ -221,5 +221,5 @@ details[open]>.project-section-toggle .project-disclosure-icon{transform:rotate(
 .project-card{position:relative}
 .publication-indicators{position:absolute;z-index:2;right:6px;top:6px;display:flex;align-items:center;gap:3px;max-width:calc(100% - 12px);pointer-events:none}
 .publication-indicator{display:flex;align-items:center;justify-content:center;min-width:21px;height:20px;padding:2px 4px;border:1px solid #ffffff38;border-radius:5px;background:#0d1624e8;color:#f4f8ff;font-size:12px;line-height:1;font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-weight:900;box-shadow:0 1px 5px #0005}
-.publication-indicator svg{display:block;width:21px;height:12px}
+.publication-glyph{display:block;width:auto;height:14px;max-width:28px;flex-shrink:0}
 .project-card.compact:has(.publication-indicators) .card-content{padding-top:31px}
