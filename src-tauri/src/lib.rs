@@ -1401,7 +1401,7 @@ fn inspect_3mf(id:String,relative_path:String)->Result<ThreeMfInfo,String>{
     let limit=archive.len().min(1500);
     for i in 0..limit {
         let entry=archive.by_index(i).map_err(|e|e.to_string())?;
-        let name=entry.name().replace('\\',"/");
+        let name=entry.name().map_err(|e|e.to_string())?.replace('\\',"/");
         let lower=name.to_ascii_lowercase();
         if !lower.starts_with("metadata/") || !lower.ends_with(".config") || !lower.contains("project_settings") {continue;}
         if entry.size()>2_000_000 {warnings.push(format!("{name}: Metadaten zu groß"));continue;}
