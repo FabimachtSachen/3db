@@ -16,11 +16,15 @@ positive. Do not instruct users to disable Safe Browsing, Defender, or SmartScre
   repository token. Dependencies, source, and produced binaries remain separately
   reviewable. The job retains the existing frontend/Rust and copied-library
   upgrade tests.
-- The application EXE and packaged installer must pass a Microsoft Defender
-  custom scan with fresh intelligence. Missing scanner, nonzero return, stale
+- The build-directory EXE, packaged installer, and statically extracted
+  application payload must each pass a Microsoft Defender custom scan with
+  fresh intelligence. Tauri marks the bundled EXE with its bundle type and
+  restores the original EXE after packaging. The upgrade test must verify the
+  installed application is byte-for-byte identical to the scanned payload. Missing scanner, nonzero return, stale
   signatures, or file mutation fail the job. The old upgrade fixture is scanned
   before execution too. This is a scan, not proof of absence of malware.
-- Release-branch builds require valid Authenticode signatures on both executables.
+- Release-branch builds require valid Authenticode signatures on both distributed
+  executables (the extracted application and the installer).
   A public trust code-signing certificate and timestamped signing workflow must
   be configured separately; no signing credential or developer certificate is
   included. Unsigned branch builds are test artifacts, not public releases.
@@ -39,5 +43,6 @@ by evidence, including the original artifact, build provenance and hash.
 Sources:
 - https://learn.microsoft.com/en-us/defender-endpoint/command-line-arguments-microsoft-defender-antivirus
 - https://v2.tauri.app/distribute/sign/windows/
+- https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.4/crates/tauri-bundler/src/bundle.rs
 - https://docs.virustotal.com/docs/how-it-works
 - https://developers.google.com/search/docs/monitor-debug/security/malware

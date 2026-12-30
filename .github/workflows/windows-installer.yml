@@ -44,10 +44,27 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $app = "src-tauri/target/release/3db.exe"
           $installer = "src-tauri/target/release/bundle/nsis/3db_${version}_x64-setup.exe"
-          ./scripts/scan_windows_binary.ps1 -Path @($app, $installer)
-          # Untrusted/unsigned files may be used for isolated CI tests only, never a release.
+          # Tauri patches the bundled executable then restores the build-directory
+          # executable. Statically extract and scan the exact delivered bytes too.
+          $extract = Join-Path $env:RUNNER_TEMP '3db-nsis-static-inspection'
+          if (Test-Path -LiteralPath $extract) { throw 'Unexpected existing extraction directory.' }
+          New-Item -ItemType Directory -Path $extract | Out-Null
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) {
+            throw 'Hosted runner 7-Zip is unavailable; cannot inspect the installer payload.'
+          }
+          & $sevenZip x "-o$extract" $installer '3db.exe' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Static installer payload extraction failed.' }
+          $payload = Join-Path $extract '3db.exe'
+          if (-not (Test-Path -LiteralPath $payload -PathType Leaf)) { throw 'Missing packaged application.' }
+          ./scripts/scan_windows_binary.ps1 -Path @($app, $installer, $payload)
+          $payloadHash = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
+          "THREEDB_SCANNED_PAYLOAD_SHA256=$payloadHash" >> $env:GITHUB_ENV
+          Write-Host "Scanned packaged application SHA256 $payloadHash"
+          # Tauri restores the unsigned build-directory executable after bundling.
+          # Release signatures must be valid on the delivered payload and installer.
           if ($env:GITHUB_REF -like "refs/heads/release/*") {
-            foreach ($binary in @($app, $installer)) {
+            foreach ($binary in @($payload, $installer)) {
               if ((Get-AuthenticodeSignature -LiteralPath $binary).Status -ne "Valid") {
                 throw "Release signing required: $binary"
               }
@@ -88,6 +105,10 @@ jobs:
           $run = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
           if ($run.ExitCode -ne 0 -or (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $version) {
             throw 'The new installer did not upgrade the existing installation in place.'
+          }
+          if (-not $env:THREEDB_SCANNED_PAYLOAD_SHA256 -or
+              (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -ne $env:THREEDB_SCANNED_PAYLOAD_SHA256) {
+            throw 'Installed application differs from the statically extracted and scanned payload.'
           }
           python scripts/upgrade_fixture.py verify $library $baseline
           if ($LASTEXITCODE -ne 0) { throw 'The installer changed the existing library fixture.' }
