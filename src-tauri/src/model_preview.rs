@@ -195,8 +195,8 @@ pub async fn read_project_tile_image(id: String, relative_path: String) -> Resul
 }
 
 fn archive_documents(input: std::io::Cursor<Vec<u8>>) -> Result<Vec<ModelDocument>, String> {
-    // zip 2.x indexes entries by name and silently coalesces duplicates. Compare
-    // its entry count to the end-of-central-directory count before trusting it.
+    // Compare the parsed entry count to the end-of-central-directory count before
+    // trusting the archive, including when a reader coalesces duplicate names.
     let raw = input.get_ref();
     let end = (0..raw.len().saturating_sub(21)).rev().find(|&i| {
         raw.get(i..i+4) == Some(b"PK\x05\x06")
@@ -212,7 +212,7 @@ fn archive_documents(input: std::io::Cursor<Vec<u8>>) -> Result<Vec<ModelDocumen
     let mut names = std::collections::HashSet::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let path = entry.name().to_owned();
+        let path = entry.name().map_err(|_| "Ungültiger interner 3MF-Pfad")?.into_owned();
         if !(path.to_ascii_lowercase().ends_with(".model") || path == "_rels/.rels") { continue; }
         if path.contains(['\\', ':']) || path.starts_with('/') || path.split('/').any(|s| s == ".." || s == "." || s.is_empty()) {
             return Err("Ungültiger interner 3MF-Pfad".into());

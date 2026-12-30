@@ -6,10 +6,12 @@ on:
     branches:
       - release/**
       - feature/makerworld-publication
+      - feature/1.1.2-publication-platforms
   push:
     branches:
       - feature/3d-model-preview
       - feature/1.1.2-publication-platforms
+      - security/**
       - release/**
 
 permissions:
@@ -20,17 +22,37 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0 # Include the immutable 1.0.0 commit for the upgrade fixture.
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
           cache: npm
+      - name: Audit locked npm dependencies
+        run: npm audit --audit-level=low --ignore-scripts
+      - name: Audit locked Rust dependencies for Windows
+        run: python scripts/audit_windows_dependencies.py
       - run: npm ci
       - run: npm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: npm run tauri -- build --ci --bundles nsis -- --locked
+      - name: Scan application and installer with Microsoft Defender
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $app = "src-tauri/target/release/3db.exe"
+          $installer = "src-tauri/target/release/bundle/nsis/3db_${version}_x64-setup.exe"
+          ./scripts/scan_windows_binary.ps1 -Path @($app, $installer)
+          # Untrusted/unsigned files may be used for isolated CI tests only, never a release.
+          if ($env:GITHUB_REF -like "refs/heads/release/*") {
+            foreach ($binary in @($app, $installer)) {
+              if ((Get-AuthenticodeSignature -LiteralPath $binary).Status -ne "Valid") {
+                throw "Release signing required: $binary"
+              }
+            }
+          }
       - name: Validate installer and write SHA-256 checksum
         shell: pwsh
         run: |
@@ -51,6 +73,7 @@ jobs:
           if ((Get-FileHash -LiteralPath $previous).Hash -ne 'd2f9f112bea505acfd2ad485349afeeee81edac5ad0c90c538e80a7db2bccfbe') {
             throw 'Unexpected checksum for the published 1.0.0 installer.'
           }
+          ./scripts/scan_windows_binary.ps1 -Path $previous
           $installDir = Join-Path $env:RUNNER_TEMP '3db-upgrade-fixture'
           $app = Join-Path $installDir '3db.exe'
           $run = Start-Process -FilePath $previous -ArgumentList "/S /D=$installDir" -Wait -PassThru -WindowStyle Hidden
@@ -77,9 +100,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Legacy database migration failed.' }
           python scripts/upgrade_fixture.py verify-migrated $copy $baseline
           if ($LASTEXITCODE -ne 0) { throw 'Legacy data was changed or the new schema is missing.' }
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: 3db-windows-x64-installer
+          name: 3db-windows-x64-test-installer
           path: |
             src-tauri/target/release/bundle/nsis/*-setup.exe
             src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
