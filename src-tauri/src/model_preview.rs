@@ -296,6 +296,7 @@ fn archive_documents(input: std::io::Cursor<Vec<u8>>) -> Result<Vec<ModelDocumen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
     use std::io::{Cursor, Write};
     fn archive(entries: &[(&str, &str)]) -> Cursor<Vec<u8>> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
