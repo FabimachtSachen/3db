@@ -52,6 +52,59 @@ fn binary_stl_triangles(bytes: &[u8]) -> Result<Option<usize>, String> {
     Ok(if size == bytes.len() { Some(count) } else { None })
 }
 
+// Convert large ASCII STL in memory to a bounded binary STL transport.
+// Do not modify the source file. Reject malformed or incomplete facet sequences.
+fn convert_ascii_stl_for_preview(bytes: &[u8]) -> Result<(Vec<u8>,usize),String> {
+    let source=std::str::from_utf8(bytes).map_err(|_|"Ungültige ASCII-STL-Kodierung")?;
+    let mut out=vec![0u8;84];
+    let mut state=0u8;
+    let mut count=0usize;
+    let mut vertices=[[0f32;3];3];
+    let mut saw_solid=false;
+    let mut saw_endsolid=false;
+    for line in source.lines() {
+        let line=line.trim();
+        if line.is_empty(){continue;}
+        let parts:Vec<&str>=line.split_whitespace().collect();
+        if parts.is_empty(){continue;}
+        match (state,parts[0].to_ascii_lowercase().as_str()) {
+            (0,"solid") if !saw_solid=>{saw_solid=true;},
+            (0,"facet") if saw_solid && !saw_endsolid && parts.get(1).is_some_and(|s|s.eq_ignore_ascii_case("normal")) && parts.len()==5 =>{
+                // Normals are recomputed by the renderer; still validate input.
+                for part in &parts[2..5]{let v=part.parse::<f64>().map_err(|_|"Ungültige STL-Normale")?;if !v.is_finite(){return Err("Ungültige STL-Normale".into())}}
+                state=1;
+            },
+            (1,"outer") if parts.len()==2 && parts[1].eq_ignore_ascii_case("loop")=>{state=2;},
+            (2..=4,"vertex") if parts.len()==4=>{
+                let mut coords=[0f32;3];
+                for axis in 0..3 {
+                    let v=parts[axis+1].parse::<f64>().map_err(|_|"Ungültige STL-Koordinaten")?;
+                    if !v.is_finite() || v.abs()>1e9 {return Err("Ungültige STL-Koordinaten".into());}
+                    coords[axis]=v as f32;
+                }
+                vertices[(state-2) as usize]=coords;
+                state+=1;
+            },
+            (5,"endloop") if parts.len()==1=>{state=6;},
+            (6,"endfacet") if parts.len()==1=>{
+                if count >= 2_500_000 {return Err("ASCII-STL enthält zu viele Dreiecke".into());}
+                out.extend_from_slice(&[0u8;12]);
+                for p in vertices {for v in p {out.extend_from_slice(&v.to_le_bytes());}}
+                out.extend_from_slice(&[0u8;2]);
+                count+=1;
+                state=0;
+            },
+            (0,"endsolid") if saw_solid && count>0=>{saw_endsolid=true;},
+            _=>return Err("Ungültige oder abgeschnittene ASCII-STL-Facetten".into()),
+        }
+    }
+    if state!=0 || !saw_solid || !saw_endsolid || count==0 {
+        return Err("ASCII-STL enthält keine vollständigen Facetten".into());
+    }
+    out[80..84].copy_from_slice(&(count as u32).to_le_bytes());
+    Ok((out,count))
+}
+
 fn simplify_large_stl(bytes: &[u8], source_triangles: usize) -> Result<PreviewSource, String> {
     let mut min=[f64::INFINITY;3];let mut max=[f64::NEG_INFINITY;3];
     let mut triangle=[0.0f64;9];
@@ -162,7 +215,15 @@ pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
                 return simplify_large_stl(&bytes,triangles);
             }
         }
-        if size>MAX_FILE {return Err("Große ASCII-STL-Dateien können noch nicht vereinfacht werden".into());}
+        if size>MAX_FILE {
+            // ASCII STL can be far larger than binary STL containing identical
+            // geometry. Normalize on the blocking Rust worker before IPC.
+            let (binary,triangles)=convert_ascii_stl_for_preview(&bytes)?;
+            if triangles>DIRECT_TRIANGLE_LIMIT {
+                return simplify_large_stl(&binary,triangles);
+            }
+            return Ok(PreviewSource{format:extension,bytes:binary,documents:vec![],simplification:None});
+        }
         return Ok(PreviewSource{format:extension,bytes,documents:vec![],simplification:None});
     }
     if size>MAX_FILE {return Err("Modell überschreitet das Vorschau-Limit von 24 MiB".into());}
@@ -235,6 +296,7 @@ fn archive_documents(input: std::io::Cursor<Vec<u8>>) -> Result<Vec<ModelDocumen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
     use std::io::{Cursor, Write};
     fn archive(entries: &[(&str, &str)]) -> Cursor<Vec<u8>> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -285,6 +347,39 @@ mod tests {
         assert!(meta.preview_triangles>=PREVIEW_TRIANGLE_MIN && meta.preview_triangles<=PREVIEW_TRIANGLE_TARGET, "quality target not met: {} triangles", meta.preview_triangles);
         assert_eq!(binary_stl_triangles(&preview.bytes).unwrap(),Some(meta.preview_triangles));
         assert!(meta.original_dimensions[0]>7.9);
+    }
+    #[test]
+    fn large_ascii_stl_reuses_binary_simplification_without_editing_input() {
+        let count=305_000usize;
+        let mut ascii=Vec::<u8>::with_capacity(65_000_000);
+        ascii.extend_from_slice(b"solid large\n");
+        for i in 0..count {
+            let x=(i%1000) as f32 / 10.0;
+            let y=(i/1000) as f32 / 10.0;
+            ascii.extend_from_slice(format!(
+                "facet normal 0 0 1\nouter loop\nvertex {x} {y} 0\nvertex {} {y} 0\nvertex {x} {} 0\nendloop\nendfacet\n",
+                x+0.1,y+0.1
+            ).as_bytes());
+        }
+        ascii.extend_from_slice(b"endsolid large\n");
+        assert!(ascii.len() as u64>MAX_FILE);
+        let before=sha2::Sha256::digest(&ascii);
+        let (binary,n)=convert_ascii_stl_for_preview(&ascii).unwrap();
+        assert_eq!(n,count);
+        assert_eq!(binary_stl_triangles(&binary).unwrap(),Some(count));
+        let preview=simplify_large_stl(&binary,n).unwrap();
+        assert!(preview.simplification.unwrap().preview_triangles<=PREVIEW_TRIANGLE_TARGET);
+        assert_eq!(before,sha2::Sha256::digest(&ascii));
+    }
+    #[test]
+    fn large_ascii_stl_rejects_bad_facets_and_nonfinite_coordinates() {
+        for invalid in [
+            "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nendsolid test",
+            "solid test\nfacet normal 0 0 1\nouter loop\nvertex NaN 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test",
+            "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet"
+        ] {
+            assert!(convert_ascii_stl_for_preview(invalid.as_bytes()).is_err());
+        }
     }
     #[test]
     fn file_transport_is_bounded_read_only_and_confined() {

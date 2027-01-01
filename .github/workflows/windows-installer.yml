@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     branches:
+      - security/**
       - release/**
       - feature/makerworld-publication
       - feature/1.1.2-publication-platforms
@@ -11,6 +12,7 @@ on:
     branches:
       - feature/3d-model-preview
       - feature/1.1.2-publication-platforms
+      - feature/1.1.2-large-ascii-stl
       - security/**
       - release/**
 
