@@ -1,6 +1,6 @@
 // Geometry retains source X/Y/Z axes. Positions are centered in millimetres
 // before conversion to Float32, preserving precision for far-offset models.
-import {reduceIndexedTriangles} from './meshReduction';
+import {reduceIndexedTriangles} from './meshReduction.ts';
 
 export type Matrix = number[];
 export type PreviewSource = {format: string; bytes: number[]; documents: {path: string; xml: string}[]; simplification?: {sourceTriangles:number;previewTriangles:number;originalDimensions:number[]}};
