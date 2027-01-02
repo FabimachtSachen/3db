@@ -25,7 +25,7 @@ test('3MF preview reduces a 320k-triangle grid into a bounded detailed mesh',()=
 });
 
 test('3MF preview rejects corrupt indices and invalid coordinates',()=>{
-  assert.throws(()=>reduceIndexedTriangles([[0,0,0],[1,0,0],[0,1,0]],new Uint32Array([0,1,42]),100),/Index/);
+  assert.throws(()=>reduceIndexedTriangles([[0,0,0],[1,0,0],[0,1,0]],new Uint32Array([0,1,42]),100),/index/i);
   assert.throws(()=>reduceIndexedTriangles([[0,0,0],[Number.NaN,0,0],[0,1,0],[1,1,0]],new Uint32Array([0,1,2,1,2,3]),1),/Koordinaten/);
   assert.throws(()=>reduceIndexedTriangles([[0,0,0]],new Uint32Array([0,0,0]),0),/Budget/);
 });
