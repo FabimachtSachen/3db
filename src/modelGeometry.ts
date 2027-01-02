@@ -140,6 +140,16 @@ export function parseThreeMf(documents: PreviewSource['documents'], parseXml:(xm
       const vs=children(vertices,'vertex');
       const ts=children(triangles,'triangle');
       const coords=vs.map(v=>['x','y','z'].map(a=>numberAttribute(v,a)));
+      if(!ts.length) return;
+      // Preserve source dimensions across every referenced component, including
+      // meshes that do not need reduction. 3MF transformations are applied here.
+      for(const v of coords){
+        const p=transformPoint(matrix,v);
+        for(let axis=0;axis<3;axis++){
+          rawMin[axis]=Math.min(rawMin[axis],p[axis]);
+          rawMax[axis]=Math.max(rawMax[axis],p[axis]);
+        }
+      }
       const triangleIndices=new Uint32Array(ts.length*3);
       for(let i=0;i<ts.length;i++)for(let axis=0;axis<3;axis++){
         const index=numberAttribute(ts[i],['v1','v2','v3'][axis]);
@@ -153,17 +163,6 @@ export function parseThreeMf(documents: PreviewSource['documents'], parseXml:(xm
       const simplified=reduceIndexedTriangles(coords,triangleIndices,budget);
       sourceTriangles+=ts.length;
       reduced ||= simplified.reduced;
-      if(simplified.reduced){
-        // Count original source coordinates before clustering; dimensions in mm
-        // account for the component and build transformations.
-        for(const v of coords){
-          const p=transformPoint(matrix,v);
-          for(let axis=0;axis<3;axis++){
-            rawMin[axis]=Math.min(rawMin[axis],p[axis]);
-            rawMax[axis]=Math.max(rawMax[axis],p[axis]);
-          }
-        }
-      }
       for(const index of simplified.indices){
         points.push(...transformPoint(matrix,simplified.vertices[index]));
       }
