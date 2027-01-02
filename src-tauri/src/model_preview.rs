@@ -3,11 +3,12 @@ use serde::Serialize;
 use std::{collections::HashSet, fs, io::Read, path::{Component, Path, PathBuf}};
 
 const MAX_FILE: u64 = 24 * 1024 * 1024;
+const MAX_3MF_ARCHIVE: u64 = 48 * 1024 * 1024;
 const MAX_STL_SOURCE: u64 = 160 * 1024 * 1024;
 const PREVIEW_TRIANGLE_TARGET: usize = 240_000;
 const PREVIEW_TRIANGLE_MIN: usize = 150_000;
 const DIRECT_TRIANGLE_LIMIT: usize = 300_000;
-const MAX_XML: u64 = 32 * 1024 * 1024;
+const MAX_XML: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,10 +227,11 @@ pub fn read(base: &Path, relative: &str) -> Result<PreviewSource, String> {
         }
         return Ok(PreviewSource{format:extension,bytes,documents:vec![],simplification:None});
     }
-    if size>MAX_FILE {return Err("Modell überschreitet das Vorschau-Limit von 24 MiB".into());}
+    let limit=if extension=="3mf" { MAX_3MF_ARCHIVE } else {MAX_FILE};
+    if size>limit {return Err("Modell überschreitet das Dateilimit der Vorschau".into());}
     let mut bytes=Vec::new();
-    (&mut file).take(MAX_FILE+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    if bytes.len() as u64>MAX_FILE {return Err("Modelldatei ist zu groß".into());}
+    (&mut file).take(limit+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len() as u64>limit {return Err("Modelldatei ist zu groß".into());}
     if extension!="3mf" {return Ok(PreviewSource{format:extension,bytes,documents:vec![],simplification:None});}
     let documents=archive_documents(std::io::Cursor::new(bytes))?;
     Ok(PreviewSource{format:extension,bytes:vec![],documents,simplification:None})
