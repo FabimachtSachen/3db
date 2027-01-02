@@ -1,5 +1,7 @@
 // Geometry retains source X/Y/Z axes. Positions are centered in millimetres
 // before conversion to Float32, preserving precision for far-offset models.
+import {reduceIndexedTriangles} from './meshReduction';
+
 export type Matrix = number[];
 export type PreviewSource = {format: string; bytes: number[]; documents: {path: string; xml: string}[]; simplification?: {sourceTriangles:number;previewTriangles:number;originalDimensions:number[]}};
 export type Model = {positions: Float32Array; dimensions: number[]; center: number[]; parts: number; warnings: string[];originalDimensions?:number[];sourceTriangles?:number};
@@ -119,7 +121,9 @@ export function parseThreeMf(documents: PreviewSource['documents'], parseXml:(xm
     }
     objects.set(path,map);
   }
-  const points:number[]=[];let parts=0,instances=0;
+  const points:number[]=[];let parts=0,instances=0,sourceTriangles=0;
+  const rawMin=[Infinity,Infinity,Infinity],rawMax=[-Infinity,-Infinity,-Infinity];
+  let reduced=false;
   const warnings=['Geometrievorschau ohne Slicer-Einstellungen, Texturen oder verbindliche Filamentfarben.'];
   const visit=(path:string,id:string,matrix:Matrix,ancestors:Set<string>)=>{
     const key=path+'#'+id;
@@ -135,12 +139,33 @@ export function parseThreeMf(documents: PreviewSource['documents'], parseXml:(xm
       if(!vertices||!triangles)throw Error('Unvollständiges 3MF-Mesh');
       const vs=children(vertices,'vertex');
       const ts=children(triangles,'triangle');
-      if(points.length/9+ts.length>MAX_TRIANGLES)throw Error('Zu viele 3MF-Dreiecke einschließlich Instanzen');
       const coords=vs.map(v=>['x','y','z'].map(a=>numberAttribute(v,a)));
-      for(const t of ts)for(const a of ['v1','v2','v3']){
-        const index=numberAttribute(t,a);
-        if(!Number.isInteger(index)||index<0||index>=coords.length)throw Error('Ungültiger 3MF-Dreiecksindex');
-        points.push(...transformPoint(matrix,coords[index]));
+      const triangleIndices=new Uint32Array(ts.length*3);
+      for(let i=0;i<ts.length;i++)for(let axis=0;axis<3;axis++){
+        const index=numberAttribute(ts[i],['v1','v2','v3'][axis]);
+        if(!Number.isSafeInteger(index)||index<0||index>=coords.length)throw Error('Ungültiger 3MF-Dreiecksindex');
+        triangleIndices[i*3+axis]=index;
+      }
+      // The 3MF source is immutable; only the render geometry is reduced.
+      const remaining=MAX_TRIANGLES-Math.floor(points.length/9);
+      if(remaining<=0)throw Error('3MF-Vorschau enthält zu viele Bauteilinstanzen');
+      const budget=Math.min(240_000,remaining);
+      const simplified=reduceIndexedTriangles(coords,triangleIndices,budget);
+      sourceTriangles+=ts.length;
+      reduced ||= simplified.reduced;
+      if(simplified.reduced){
+        // Count original source coordinates before clustering; dimensions in mm
+        // account for the component and build transformations.
+        for(const v of coords){
+          const p=transformPoint(matrix,v);
+          for(let axis=0;axis<3;axis++){
+            rawMin[axis]=Math.min(rawMin[axis],p[axis]);
+            rawMax[axis]=Math.max(rawMax[axis],p[axis]);
+          }
+        }
+      }
+      for(const index of simplified.indices){
+        points.push(...transformPoint(matrix,simplified.vertices[index]));
       }
       if(ts.length)parts++;
     }else if(components){
@@ -159,7 +184,15 @@ export function parseThreeMf(documents: PreviewSource['documents'], parseXml:(xm
     if(item.getAttribute('printable')==='false'||item.getAttribute('printable')==='0'){warnings.push('Nicht druckbare Bauobjekte wurden ausgelassen.');continue}
     visit(rootPath,item.getAttribute('objectid')||'',multiply(scale(units.get(rootPath)!),parseTransform(item.getAttribute('transform'))),new Set());
   }
-  return finish(points,parts,warnings);
+  const result=finish(points,parts,warnings);
+  if(reduced){
+    result.sourceTriangles=sourceTriangles;
+    if(rawMin.every(Number.isFinite)&&rawMax.every(Number.isFinite)){
+      result.originalDimensions=rawMax.map((v,i)=>v-rawMin[i]);
+    }
+    result.warnings.push(`3MF-Vorschau vereinfacht: ${sourceTriangles.toLocaleString('de-DE')} Originaldreiecke → ${(result.positions.length/9).toLocaleString('de-DE')} Anzeigedreiecke. Die 3MF-Datei bleibt unverändert.`);
+  }
+  return result;
 }
 export function parseModel(source: PreviewSource):Model {
   let model:Model;
