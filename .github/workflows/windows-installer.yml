@@ -13,6 +13,7 @@ on:
       - feature/3d-model-preview
       - feature/1.1.2-publication-platforms
       - feature/1.1.2-large-ascii-stl
+      - feature/1.1.2-large-3mf-preview
       - security/**
       - release/**
 
